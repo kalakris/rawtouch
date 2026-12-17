@@ -192,7 +192,10 @@ with only scroll on behaves exactly like a single-finger pad.
 | `swipeBetweenPages` | off | `3` or `4`: a swipe with that many fingers goes back or forward a page. `false` or any other number is off. |
 
 Only touches in gesture context reach RawTouch: which finger counts are,
-and what the keyboard does with the others, is the keymap's choice.
+and what the keyboard does with the others, is the keymap's choice. A
+finger count with nothing switched on behaves as the nearest lower count
+that has something, as the firmware does: with only `scroll`, three or
+four fingers scroll too.
 
 ## Axes and direction
 

@@ -36,7 +36,8 @@ each phase becomes at most one gesture, decided once:
 - **A finger lifts:** the gesture ends as a lift-off (a scroll may
   coast), and the fingers still down are ignored for a short settle time
   before they act as the lower count. **A finger lands:** the gesture
-  ends without momentum and the new count takes over at once. The count
+  ends without momentum and the new count takes over at once, settle
+  time or not. The count
   is checked before the gesture context, so one finger of two lifting off
   a scroll is a lift-off even though the finger left behind is in
   pointer context.
@@ -46,16 +47,19 @@ each phase becomes at most one gesture, decided once:
   in millimetres on the pad: the fingers' mean movement for scroll and
   swipes, the change in their spread or their turn for a transform. The
   largest commits once it passes a commit distance, and the phase stays
-  that gesture. A phase whose only candidate is scroll commits at once,
+  that gesture. A finger count with nothing switched on of its own
+  behaves as the nearest lower count that has something, as the firmware
+  routes it, so three fingers on a scroll-only pad scroll. A phase whose only candidate is scroll commits at once,
   so a single-contact pad scrolls exactly as it always has.
 - **Scroll** feeds the scroll engine a synthetic one-finger track: the
   fingers' mean position when the phase opened, moved by their mean
   movement, at their mean strength. Where scroll is a candidate the track
   opens as the fingers land, so apps see the scroll's `mayBegin` then, as
   from a trackpad; a phase that becomes a transform cancels it.
-- **A transform** posts zoom and rotate. Each step goes to whichever
-  changed more since the last, so the two alternate as they do from an
-  Apple trackpad; each begins the first time it is posted and both end
+- **A transform** posts zoom and rotate, counted from the moment it
+  committed, so its first step is as small as the movement that
+  followed. Each step goes to whichever changed more since the last, so
+  the two alternate as they do from an Apple trackpad; each begins the first time it is posted and both end
   when the phase ends. Like scroll, a transform is paced by the display:
   its samples are read back at each display refresh, interpolated, and
   each refresh is one step.
@@ -63,7 +67,8 @@ each phase becomes at most one gesture, decided once:
   events (event type 29) posted at the session event tap next to the
   scroll events, in the shapes LinearMouse's GestureKit and WebKit's
   CoreGraphics test headers use. They have not yet been checked against
-  what apps on current macOS accept.
+  what apps on current macOS accept. Like scroll, a gesture that begins
+  with the pointer over RawTouch's own window posts nothing.
 - **Taps** are judged over the whole touch, by its largest finger count
   and the context at that count. A pad's own taps are still the
   firmware's, confirmed by RawTouch; with smart zoom on, a two-finger
