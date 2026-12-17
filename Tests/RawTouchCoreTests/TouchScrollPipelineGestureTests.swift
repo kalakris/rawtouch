@@ -66,8 +66,8 @@ final class TouchScrollPipelineGestureTests: XCTestCase {
             return XCTFail("magnify began: \(poster.posted)")
         }
         XCTAssertEqual(
-            first, RawTouchGestureTuning.commitDistanceMM[2]! * RawTouchGestureTuning.magnificationPerMM,
-            accuracy: 1e-9, "the commit's whole spread")
+            first, 0.5 * RawTouchGestureTuning.magnificationPerMM, accuracy: 1e-9,
+            "one scan's spread after the commit, not the commit's")
         harness.now = 0.06 + TouchScrollPipeline.staleTouchTimeout + 0.01
         harness.scheduler.fireOneShots()
         XCTAssertEqual(poster.posted.last, .step(.magnify(0, .ended)))

@@ -60,7 +60,7 @@ public enum RawTouchSwipeDirection: Equatable {
     case down
 }
 
-/// A transform phase so far, summed since the phase began: what the
+/// A transform phase so far, summed since it committed: what the
 /// transform stepper turns into zoom and rotate steps.
 public struct RawTouchTransformSample: Equatable {
     /// Change in the fingers' mean distance from their centre, mm.
@@ -164,6 +164,9 @@ struct GestureRecognizer {
     private var spreadMM = 0.0
     private var twistMM = 0.0
     private var rotationDegrees = 0.0
+    /// The sums when the phase committed to a transform: its samples count
+    /// from there, so the commit distance is not replayed as one step.
+    private var transformBase = (spreadMM: 0.0, twistMM: 0.0, rotationDegrees: 0.0)
     /// The scroll track's position at `translate` zero.
     private var trackOrigin = (x: 0.0, y: 0.0)
     /// The track position last sent to the engine.
@@ -171,10 +174,25 @@ struct GestureRecognizer {
     /// The previous scan's contacts, by id.
     private var previous: [UInt8: RawTouchContact] = [:]
 
-    /// The candidates for `fingers` fingers with these switches: scroll
-    /// for one (a dedicated gesture pad) or two; transform for two; a page
-    /// swipe for the count it is set to.
+    /// The candidates for `fingers` fingers with these switches. A finger
+    /// count with none of its own behaves as the nearest lower count that
+    /// has some, as the firmware routes a count without its own chain to
+    /// the nearest lower one: three fingers on a pad with only scroll on
+    /// scroll, as they do in Standard mode.
     static func candidates(fingers: Int, switches: RawTouchGestureSwitches) -> [Candidate] {
+        for count in stride(from: fingers, through: 1, by: -1) {
+            let own = ownCandidates(fingers: count, switches: switches)
+            if !own.isEmpty {
+                return own
+            }
+        }
+        return []
+    }
+
+    /// A finger count's own candidates: scroll for one (a dedicated gesture
+    /// pad) or two; transform for two; a page swipe for the count it is set
+    /// to.
+    private static func ownCandidates(fingers: Int, switches: RawTouchGestureSwitches) -> [Candidate] {
         var result: [Candidate] = []
         if switches.scroll, fingers <= 2 {
             result.append(.scroll)
@@ -189,7 +207,8 @@ struct GestureRecognizer {
     }
 
     /// The commit distance for a phase: zero when scroll is its only
-    /// candidate (every single-contact pad), else the finger count's.
+    /// candidate (every single-contact pad), else that of the phase's own
+    /// finger count, whichever count its candidates came from.
     static func commitDistance(fingers: Int, candidates: [Candidate]) -> Double {
         candidates == [.scroll] ? 0 : RawTouchGestureTuning.commitDistanceMM[fingers] ?? .infinity
     }
@@ -207,6 +226,9 @@ struct GestureRecognizer {
         }
         if n > fingers {
             out += cancel(scan)
+            // A landing takes over at once: the settle time only ever
+            // holds back the fingers left behind by a lift.
+            quietUntil = nil
         }
         if n != fingers {
             fingers = n
@@ -260,6 +282,7 @@ struct GestureRecognizer {
         spreadMM = 0
         twistMM = 0
         rotationDegrees = 0
+        transformBase = (0, 0, 0)
     }
 
     /// The phase commits to `candidate`.
@@ -272,6 +295,7 @@ struct GestureRecognizer {
             trackOrigin = (emittedTrack.x - translate.x, emittedTrack.y - translate.y)
             return []
         case .transform:
+            transformBase = (spreadMM, twistMM, rotationDegrees)
             return closeScroll(scan) + [.transform(sample(scan))]
         case .swipe:
             return closeScroll(scan) + [.swipe(direction(settings: settings), scan.timestamp)]
@@ -342,7 +366,8 @@ struct GestureRecognizer {
 
     private func sample(_ scan: RawTouchScan) -> RawTouchTransformSample {
         RawTouchTransformSample(
-            spreadMM: spreadMM, twistMM: twistMM, rotationDegrees: rotationDegrees, timestamp: scan.timestamp)
+            spreadMM: spreadMM - transformBase.spreadMM, twistMM: twistMM - transformBase.twistMM,
+            rotationDegrees: rotationDegrees - transformBase.rotationDegrees, timestamp: scan.timestamp)
     }
 
     /// The larger axis of the movement so far, on the pad as mounted.

@@ -186,7 +186,7 @@ final class GestureRecognizerDecisionTests: XCTestCase {
         XCTAssertGreaterThan(GestureRecognizer.commitDistance(fingers: 3, candidates: [.swipe]), 0)
         XCTAssertEqual(
             GestureRecognizer.candidates(fingers: 2, switches: .init(zoom: true)), [.scroll, .transform])
-        XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init()), [])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init(scroll: false)), [])
         XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init(pageSwipeFingers: 3)), [.swipe])
     }
 
@@ -220,7 +220,7 @@ final class GestureRecognizerDecisionTests: XCTestCase {
         guard case .transform(let sample) = all.last else {
             return XCTFail("a transform sample follows the commit")
         }
-        XCTAssertGreaterThanOrEqual(sample.spreadMM, RawTouchGestureTuning.commitDistanceMM[2]!)
+        XCTAssertEqual(sample.spreadMM, 0, "the transform counts from its commit")
         let lift = recognizer.take(scan([(0, 900, 500)], at: 1), settings: zoomAndScroll)
         XCTAssertEqual(lift, [.transformEnded(1)])
     }
@@ -323,9 +323,11 @@ final class GestureRecognizerDecisionTests: XCTestCase {
             }
             return last?.rotationDegrees ?? .nan
         }
-        XCTAssertEqual(turn(pad: .init()), -20, accuracy: 0.5)
-        XCTAssertEqual(turn(pad: .init(rotate90: true)), 20, accuracy: 0.5)
-        XCTAssertEqual(turn(pad: .init(rotate90: true, invertY: true)), -20, accuracy: 0.5)
+        // 20° turned in all; the sample counts from the commit, which took
+        // the first 12° (2° steps, 1.5 mm of arc at 300 counts' radius).
+        XCTAssertEqual(turn(pad: .init()), -8, accuracy: 0.5)
+        XCTAssertEqual(turn(pad: .init(rotate90: true)), 8, accuracy: 0.5)
+        XCTAssertEqual(turn(pad: .init(rotate90: true, invertY: true)), -8, accuracy: 0.5)
     }
 }
 
@@ -351,7 +353,73 @@ extension GestureRecognizerDecisionTests {
             }
         }
         let first = try? XCTUnwrap(samples.first)
-        XCTAssertEqual(first?.spreadMM ?? 0, RawTouchGestureTuning.commitDistanceMM[2]!, accuracy: 0.01)
+        XCTAssertEqual(first?.spreadMM ?? .nan, 0, accuracy: 1e-9, "counted from the new commit")
+        XCTAssertEqual(samples.dropFirst().first?.spreadMM ?? .nan, 0.5, accuracy: 0.01)
+    }
+}
+
+/// The coordinator's follow-up rules: landings end the settle time, a
+/// transform starts from its commit, and a count without candidates of its
+/// own behaves as the nearest lower count that has some.
+final class GestureRecognizerFollowUpTests: XCTestCase {
+    /// After a 2→1 lift, a finger landing inside the settle time takes
+    /// over on that very scan.
+    func testALandingEndsTheSettleTime() {
+        var recognizer = GestureRecognizer()
+        _ = recognizer.frames(scan([(0, 1000, 500), (1, 1200, 500)], at: 0))
+        _ = recognizer.frames(scan([(0, 1010, 500), (1, 1210, 500)], at: 0.01))
+        _ = recognizer.frames(scan([(0, 1020, 500)], at: 0.02))
+        XCTAssertTrue(recognizer.frames(scan([(0, 1020, 500)], at: 0.03)).isEmpty, "settling")
+        let landed = recognizer.frames(scan([(0, 1020, 500), (1, 1300, 500)], at: 0.04))
+        XCTAssertEqual(landed.map(\.x), [1160], "the two-finger phase opens at once")
+        XCTAssertEqual(recognizer.frames(scan([(0, 1030, 500), (1, 1310, 500)], at: 0.05)).map(\.x), [1170])
+    }
+
+    /// Candidates fall back to the nearest lower count that has some; the
+    /// commit distance stays the phase's own count's.
+    func testACountWithoutCandidatesBehavesAsTheNearestLowerOne() {
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init()), [.scroll])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 5, switches: .init()), [.scroll])
+        XCTAssertEqual(
+            GestureRecognizer.candidates(fingers: 3, switches: .init(scroll: false, zoom: true)), [.transform])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 4, switches: .init(pageSwipeFingers: 3)), [.swipe])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 2, switches: .init(pageSwipeFingers: 3)), [.scroll])
+        XCTAssertEqual(
+            GestureRecognizer.commitDistance(fingers: 4, candidates: [.swipe]),
+            RawTouchGestureTuning.commitDistanceMM[4]!)
+        XCTAssertEqual(GestureRecognizer.commitDistance(fingers: 3, candidates: [.scroll]), 0)
+    }
+
+    /// Three fingers on a scroll-only pad scroll, by their mean movement.
+    func testThreeFingersScrollOnAScrollOnlyPad() {
+        var recognizer = GestureRecognizer()
+        XCTAssertEqual(
+            recognizer.frames(scan([(0, 1000, 500), (1, 1100, 500), (2, 1200, 500)], at: 0)).map(\.x), [1100])
+        XCTAssertEqual(
+            recognizer.frames(scan([(0, 1030, 500), (1, 1130, 500), (2, 1230, 500)], at: 0.01)).map(\.x), [1130])
+    }
+
+    /// A transform's first posted values are the change since the commit,
+    /// not the commit distance.
+    func testTheFirstTransformStepIsSmall() {
+        var recognizer = GestureRecognizer()
+        var stepper = TransformStepper(zoom: true, rotate: true)
+        let zoom = GestureRecognizer.Settings(switches: RawTouchGestureSwitches(scroll: false, zoom: true))
+        var steps: [RawTouchTransformStep] = []
+        for step in 0...30 {
+            let d = step * 4  // about 0.1 mm per finger per scan
+            for case .transform(let sample) in recognizer.take(
+                scan([(0, 1000 - d, 500), (1, 1200 + d, 500)], at: 0.01 * Double(step)), settings: zoom)
+            {
+                if let next = stepper.step(to: sample) {
+                    steps.append(next)
+                }
+            }
+        }
+        guard case .magnify(let first, .began) = steps.first else {
+            return XCTFail("magnify begins: \(steps)")
+        }
+        XCTAssertLessThan(abs(first), 0.01)
     }
 }
 
