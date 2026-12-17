@@ -115,30 +115,39 @@ public final class TouchScrollPipeline {
         /// and cleared without a decision when the touch ends in anything
         /// but a leased release frame (see `onTapConfirm`).
         var touch: TouchRecord?
+        /// What this source's scans are making: one gesture per phase.
+        var recognizer = GestureRecognizer()
 
-        /// Takes in one frame of `source`: seq-gap accounting, delivery
+        /// Ends the touch in progress without a decision: no tap confirm,
+        /// and the recognizer starts the next touch afresh.
+        mutating func forgetTouch() {
+            touch = nil
+            recognizer = GestureRecognizer()
+        }
+
+        /// Takes in one scan of `source`: seq-gap accounting, delivery
         /// lateness, the device-clock rewrite, the touch record and the
         /// stale-touch deadline (a release disarms the watchdog; arming it
-        /// takes a scheduler, so that is the caller's). Returns the frame on
+        /// takes a scheduler, so that is the caller's). Returns the scan on
         /// the device timeline, and the touch a release ended.
         mutating func take(
-            _ wireFrame: RawTouchFrame,
+            _ wireScan: RawTouchScan,
             from source: RawTouchSourceID,
             coastRunning: Bool
-        ) -> (frame: RawTouchFrame, endedTouch: TouchRecord?) {
-            var frame = wireFrame
+        ) -> (scan: RawTouchScan, endedTouch: TouchRecord?) {
+            var scan = wireScan
             // The host arrival time, before the device-clock rewrite below.
-            let arrival = frame.timestamp
+            let arrival = scan.timestamp
 
             // seq gap accounting: the firmware's BLE send queue drops oldest
             // under pressure; device timestamps keep velocity correct across
             // a gap, so this is diagnostic only.
-            if let seq = frame.seq {
+            if let seq = scan.seq {
                 if let lastSeq {
                     let dropped = seq &- lastSeq &- 1
                     if dropped != 0 {
                         os_log(
-                            "%{public}@ dropped %{public}d frame(s) (seq %{public}d -> %{public}d)",
+                            "%{public}@ dropped %{public}d scan(s) (seq %{public}d -> %{public}d)",
                             log: RawTouchLog.device,
                             type: .debug,
                             String(describing: source),
@@ -152,31 +161,31 @@ public final class TouchScrollPipeline {
             }
 
             // Delivery lateness, for the measured display-sync latency: every
-            // touched frame's device time against its arrival. The release is
+            // touched scan's device time against its arrival. The release is
             // left out — it is retained and retried on the wire, so its
             // timing is its own thing.
-            if frame.touched, let ticks = frame.deviceTimestampTicks {
+            if scan.touched, let ticks = scan.deviceTimestampTicks {
                 latencyEstimator.observe(ticks: ticks, arrival: arrival)
             }
 
             // Replace the arrival timestamp with the reconstructed
             // device-side sample time, so the engine's velocity math
-            // (per-frame dt, lift-off velocity window) sees the true ~100 Hz
+            // (per-scan dt, lift-off velocity window) sees the true ~100 Hz
             // cadence instead of BLE connection-interval batches. Synthesized
             // frames carry no device timestamp and keep the arrival-time
             // behavior. The clock is per source: another keyboard's
             // timestamps live on another timeline.
-            if let ticks = frame.deviceTimestampTicks {
-                frame.timestamp = clock.reconstruct(ticks: ticks, arrival: frame.timestamp)
+            if let ticks = scan.deviceTimestampTicks {
+                scan.timestamp = clock.reconstruct(ticks: ticks, arrival: scan.timestamp)
             }
 
             // The tap confirm's record of this touch, kept for every source.
             var endedTouch: TouchRecord?
-            if frame.touched {
+            if scan.touched {
                 if touch == nil {
-                    touch = TouchRecord(touchDown: frame, caughtCoast: coastRunning)
+                    touch = TouchRecord(touchDown: scan, caughtCoast: coastRunning)
                 } else {
-                    touch?.note(frame)
+                    touch?.note(scan)
                 }
             } else {
                 endedTouch = touch
@@ -184,16 +193,16 @@ public final class TouchScrollPipeline {
             }
 
             // Stale-touch watchdog (`staleTouchTimeout`), a lazy deadline:
-            // each touched frame just records its arrival time. Disarmed by
+            // each touched scan just records its arrival time. Disarmed by
             // a real release.
-            if frame.touched {
+            if scan.touched {
                 staleDeadline.lastActivity = arrival
-                lastTouchedTicks = frame.deviceTimestampTicks
-                splitLink = frame.splitLink
+                lastTouchedTicks = scan.deviceTimestampTicks
+                splitLink = scan.splitLink
             } else {
                 staleDeadline.disarm()
             }
-            return (frame, endedTouch)
+            return (scan, endedTouch)
         }
     }
 
@@ -203,8 +212,8 @@ public final class TouchScrollPipeline {
     private struct TouchRecord {
         /// Engine-timeline (reconstructed device) time of the touch-down.
         let downTimestamp: TimeInterval
-        let downX: Int
-        let downY: Int
+        /// Where each finger first landed, by contact id.
+        private var down: [UInt8: (x: Int, y: Int)] = [:]
         /// Whether a coast was running when the finger landed. A coast
         /// that a touch-down finds running is stopped by it — the engine's
         /// own momentum-state catch on the same source, the cross-source
@@ -213,23 +222,29 @@ public final class TouchScrollPipeline {
         /// pointer-context touch elsewhere does not catch, but it fails the
         /// scroll-context condition anyway.)
         let caughtCoast: Bool
-        /// Whether every touched frame so far carried the scroll-mode flag.
+        /// Whether every touched scan so far carried the scroll-mode flag.
         var scrollContext: Bool
-        /// The furthest the finger has been from the touch-down position,
-        /// raw counts, on either axis (Chebyshev distance).
+        /// The furthest any finger has been from where it landed, raw
+        /// counts, on either axis (Chebyshev distance).
         var travel = 0
+        /// The most fingers down at once in this touch.
+        var peakFingers = 0
 
-        init(touchDown frame: RawTouchFrame, caughtCoast: Bool) {
-            downTimestamp = frame.timestamp
-            downX = frame.x
-            downY = frame.y
+        init(touchDown scan: RawTouchScan, caughtCoast: Bool) {
+            downTimestamp = scan.timestamp
             self.caughtCoast = caughtCoast
-            scrollContext = frame.scrollMode
+            scrollContext = scan.scrollMode
+            note(scan)
         }
 
-        mutating func note(_ frame: RawTouchFrame) {
-            scrollContext = scrollContext && frame.scrollMode
-            travel = max(travel, abs(frame.x - downX), abs(frame.y - downY))
+        mutating func note(_ scan: RawTouchScan) {
+            scrollContext = scrollContext && scan.scrollMode
+            peakFingers = max(peakFingers, scan.contacts.count)
+            for contact in scan.contacts {
+                let landed = down[contact.id] ?? (contact.x, contact.y)
+                down[contact.id] = landed
+                travel = max(travel, abs(contact.x - landed.x), abs(contact.y - landed.y))
+            }
         }
     }
 
@@ -644,6 +659,29 @@ public final class TouchScrollPipeline {
     /// finger may still be down and scrolling through the firmware's resumed
     /// wheel events, and momentum on top of those would double-scroll.
     public func handle(wireFrame frame: RawTouchFrame) {
+        // A protocol-4 report is one contact; one that is not contact 0 is
+        // not a whole scan, so it is dropped rather than misread as the
+        // primary contact's motion. Logged once so a firmware surprise is
+        // visible without spamming at 100 Hz.
+        guard frame.contactID == 0 || !frame.leaseHeld else {
+            if isStreaming, !loggedNonZeroContactID {
+                loggedNonZeroContactID = true
+                os_log(
+                    "Ignoring protocol-4 frames with contact_id %{public}d (%{public}@)",
+                    log: RawTouchLog.device,
+                    type: .debug,
+                    frame.contactID,
+                    String(describing: frame.source)
+                )
+            }
+            return
+        }
+        handle(wireScan: RawTouchScan(frame: frame))
+    }
+
+    /// Handles a scan that came off the wire (see `handle(wireFrame:)` for
+    /// the lease rule, which is the same per scan).
+    public func handle(wireScan scan: RawTouchScan) {
         guard isStreaming else {
             return
         }
@@ -657,19 +695,19 @@ public final class TouchScrollPipeline {
         // mid-touch, and it never synthesizes scroll for them. The net
         // effect is the contract's "synthesize only when bits 1 and 2 are
         // both set".
-        guard frame.leaseHeld else {
+        guard scan.leaseHeld else {
             // Whatever the touch was, it ended without the lease, so there
             // is no one to confirm a tap to (see `onTapConfirm`).
-            sourceStates[frame.source]?.touch = nil
-            if frame.source == activeSource {
+            sourceStates[scan.source]?.forgetTouch()
+            if scan.source == activeSource {
                 os_log(
                     "%{public}@ lease lapsed mid-series; canceling without momentum",
                     log: RawTouchLog.lease,
                     type: .info,
-                    String(describing: frame.source)
+                    String(describing: scan.source)
                 )
                 endGesture()
-                dropSourceState(frame.source)
+                dropSourceState(scan.source)
             }
             if !loggedLeaseLapsed {
                 loggedLeaseLapsed = true
@@ -677,7 +715,7 @@ public final class TouchScrollPipeline {
                     "Dropping %{public}@ frames: no host lease, the keyboard is scrolling in Standard mode",
                     log: RawTouchLog.lease,
                     type: .info,
-                    String(describing: frame.source)
+                    String(describing: scan.source)
                 )
             }
             return
@@ -688,7 +726,7 @@ public final class TouchScrollPipeline {
             os_log("Host lease held; consuming raw touch frames (RawTouch mode)", log: RawTouchLog.lease, type: .info)
         }
 
-        process(frame: frame)
+        process(scan: scan)
     }
 
     /// Close out any gesture in progress and drop all per-source
@@ -745,62 +783,51 @@ public final class TouchScrollPipeline {
 
     // MARK: - Processing
 
-    private func process(frame: RawTouchFrame) {
+    /// One leased scan: the per-source bookkeeping, then the source's
+    /// recognizer, whose frames go through the arbitration to the
+    /// resampler and the engine.
+    private func process(scan wireScan: RawTouchScan) {
         guard isStreaming else {
             return
         }
 
-        let source = frame.source
+        let source = wireScan.source
         guard padConfig(for: source) != nil else {
             return  // unknown endpoint (gone, or never admitted), or the pad is disabled
         }
 
-        // Single-touch hardware today: secondary contacts are dropped rather
-        // than misread as primary-contact motion. Logged once so a
-        // multi-touch firmware surprise is visible without spamming at
-        // 100 Hz.
-        guard frame.contactID == 0 else {
-            if !loggedNonZeroContactID {
-                loggedNonZeroContactID = true
-                os_log(
-                    "Ignoring touch frames with contact_id %{public}d (%{public}@): multi-touch not consumed yet",
-                    log: RawTouchLog.device,
-                    type: .debug,
-                    frame.contactID,
-                    String(describing: source)
-                )
-            }
-            return
+        let scan = noteScan(wireScan)
+        let frames = sourceStates[source]?.recognizer.take(scan) ?? []
+        var routed = false
+        for frame in frames where takeOwnershipIfStarting(frame) {
+            route(frame)
+            routed = true
         }
-
-        let frame = noteFrame(frame)
-        guard takeOwnershipIfStarting(frame) else {
-            return
+        if routed {
+            settle()
         }
-        route(frame)
-        settle()
     }
 
-    /// The per-source bookkeeping every frame gets, owner of the gesture or
+    /// The per-source bookkeeping every scan gets, owner of the gesture or
     /// not: its source's stream state takes it in (`SourceStreamState.take`),
     /// the stale-touch watchdog is armed when a touch begins, and a touch
-    /// that ended as a confirmable tap is confirmed. Returns the frame on
+    /// that ended as a confirmable tap is confirmed. Returns the scan on
     /// its source's device timeline.
-    private func noteFrame(_ wireFrame: RawTouchFrame) -> RawTouchFrame {
-        let source = wireFrame.source
+    private func noteScan(_ wireScan: RawTouchScan) -> RawTouchScan {
+        let source = wireScan.source
         var state = sourceStates[source] ?? SourceStreamState()
-        // Before the engine sees this frame, so `wantsMomentumTicks` still
+        // Before the engine sees this scan, so `wantsMomentumTicks` still
         // says whether a coast was running when the finger landed.
-        let (frame, endedTouch) = state.take(wireFrame, from: source, coastRunning: engine.wantsMomentumTicks)
-        if frame.touched, !state.staleDeadline.isArmed {
+        let (scan, endedTouch) = state.take(wireScan, from: source, coastRunning: engine.wantsMomentumTicks)
+        if scan.touched, !state.staleDeadline.isArmed {
             state.staleDeadline.arm(on: scheduler, handler: staleTouchHandler(for: source))
         }
         sourceStates[source] = state
 
-        if let endedTouch, shouldConfirmTap(endedTouch, endedBy: frame) {
+        if let endedTouch, shouldConfirmTap(endedTouch, endedBy: scan) {
             onTapConfirm?(source)
         }
-        return frame
+        return scan
     }
 
     /// Single-gesture arbitration (`activeSource`): whether `frame`'s source
@@ -887,7 +914,7 @@ public final class TouchScrollPipeline {
     /// because it cannot be false: a release without the lease bit never
     /// reaches `process(frame:)`, and a lapse or the stale-touch watchdog
     /// drops the touch record before anything is decided.
-    private func shouldConfirmTap(_ touch: TouchRecord, endedBy release: RawTouchFrame) -> Bool {
+    private func shouldConfirmTap(_ touch: TouchRecord, endedBy release: RawTouchScan) -> Bool {
         let capabilities = endpoints[release.endpoint]?.descriptor.capabilities
         let padParksTaps =
             capabilities?.supportsTapConfirm == true
@@ -1009,7 +1036,7 @@ public final class TouchScrollPipeline {
 
         // The finger's real lift-off was never seen, so neither was a tap:
         // the touch ends here without a tap confirm.
-        state.touch = nil
+        state.forgetTouch()
         sourceStates[source] = state
 
         os_log(
