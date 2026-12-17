@@ -90,6 +90,8 @@ public enum CaptureReplay {
         pacing: Pacing,
         configuration: RawTouchConfiguration = .init(),
         capabilities: RawTouchCapabilities = CaptureReplay.capabilities,
+        deviceKey: String? = nil,
+        gesturePoster: RawTouchGesturePosting? = nil,
         feed: ((TouchScrollPipeline, RawTouchScan) -> Void)? = nil
     ) -> [String] {
         let clock = SimulatedTimerScheduler()
@@ -110,12 +112,13 @@ public enum CaptureReplay {
         let pipeline = TouchScrollPipeline(
             configuration: configuration,
             poster: poster,
+            gesturePoster: gesturePoster,
             scheduler: clock,
             displayTicker: ticker,
             now: { clock.now },
             pointsPerMM: { pointsPerMM }
         )
-        pipeline.configure(capabilities: capabilities, systemPrefersNatural: false)
+        pipeline.configure(capabilities: capabilities, deviceKey: deviceKey, systemPrefersNatural: false)
         pipeline.onTapConfirm = { record("tapConfirm \($0)") }
         pipeline.onGestureSummary = { record("summary \($0)") }
         pipeline.onActivityChange = { record("activity \($0)") }

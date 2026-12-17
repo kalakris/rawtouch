@@ -101,3 +101,15 @@ RAWTOUCH_WRITE_GOLDENS=1 swift test --filter CaptureReplayGoldenTests
 
 `capture-trace.txt` pins what `CaptureTrace` (the bench's loader) reads
 from each file.
+
+## Multi-finger traces (`tps43/`)
+
+Recorded on an Azoteq TPS43 (1024 × 1024 counts over about 42 mm, about
+24 counts/mm), in the one-row-per-finger shape above, every report kept;
+`z` is the chip's strength clamped to 255. `two-scroll.csv` (47 two-finger
+scrolls and flicks), `two-lifts.csv` (11 scrolls where one finger lifts
+while the other keeps moving), `two-transform.csv` (24 pinches,
+rotations and both together) and `two-taps.csv` (two-finger taps and six
+double taps). `TPS43TraceTests` replays them through the recognizer. The
+pad reports only while something moves, so gaps of 50–130 ms occur inside
+a touch with a still finger.
