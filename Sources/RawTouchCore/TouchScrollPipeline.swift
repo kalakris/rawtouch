@@ -829,11 +829,14 @@ public final class TouchScrollPipeline {
                 }
                 route(frame)
             case .transform(let sample):
-                guard takeTransformIfStarting(source, settings: settings) else {
+                guard takeTransformIfStarting(source, settings: settings, transport: scan.transport) else {
                     continue
                 }
-                if let step = transform?.stepper.step(to: sample) {
-                    gesturePoster?.post(step)
+                if configuration.resampling.enabled, pacer.startIfNeeded() {
+                    transform?.resampler.ingest(sample)
+                } else {
+                    stepTransform(transform?.resampler.flush())
+                    stepTransform(sample)
                 }
             case .transformEnded:
                 guard source == activeSource, transform != nil else {
@@ -858,6 +861,8 @@ public final class TouchScrollPipeline {
     /// (`endGesture`) ends it too.
     private struct TransformState {
         var stepper: TransformStepper
+        /// Its samples while display-paced.
+        var resampler = TransformResampler()
     }
 
     private var transform: TransformState?
@@ -865,7 +870,9 @@ public final class TouchScrollPipeline {
     /// Single-gesture arbitration for a transform sample: the source owns
     /// a transform once it has one open, and opens one when nothing else
     /// is in flight — a coast in flight is stopped, as a touch catches it.
-    private func takeTransformIfStarting(_ source: RawTouchSourceID, settings: GestureRecognizer.Settings) -> Bool {
+    private func takeTransformIfStarting(
+        _ source: RawTouchSourceID, settings: GestureRecognizer.Settings, transport: RawTouchTransport
+    ) -> Bool {
         if transform != nil {
             return source == activeSource
         }
@@ -876,14 +883,28 @@ public final class TouchScrollPipeline {
             endGesture()
         }
         activeSource = source
-        transform = TransformState(
+        // A new gesture: it adopts the latency its source's delivery needs,
+        // as a scroll does at touch-down.
+        adoptLatency(for: source, transport: transport)
+        var state = TransformState(
             stepper: TransformStepper(zoom: settings.switches.zoom, rotate: settings.switches.rotate))
+        state.resampler.latency = resampler.latency
+        transform = state
         return true
+    }
+
+    /// One transform step to `sample`, posted.
+    private func stepTransform(_ sample: RawTouchTransformSample?) {
+        guard let sample, let step = transform?.stepper.step(to: sample) else {
+            return
+        }
+        gesturePoster?.post(step)
     }
 
     /// Ends the transform in flight: every stream that began ends, and the
     /// ownership clears unless a scroll is still running.
     private func endTransform() {
+        stepTransform(transform?.resampler.flush())
         guard let transform else {
             return
         }
@@ -1083,10 +1104,11 @@ public final class TouchScrollPipeline {
     /// it: a processed frame, a vsync, a momentum tick, a link given up on.
     private func settle() {
         pacer.updateMomentumTimer(coasting: engine.wantsMomentumTicks)
+        // A transform keeps the display link while it is open.
         pacer.stopIfIdle(
-            tracking: resampler.isTracking,
+            tracking: resampler.isTracking || transform != nil,
             coasting: engine.wantsMomentumTicks,
-            gestureActive: engine.isActive
+            gestureActive: engine.isActive || transform != nil
         )
         notifyActivityIfChanged()
     }
@@ -1232,6 +1254,7 @@ public final class TouchScrollPipeline {
         for frame in resampler.flush() {
             feed(frame)
         }
+        stepTransform(transform?.resampler.flush())
         settle()
     }
 
@@ -1241,6 +1264,9 @@ public final class TouchScrollPipeline {
     private func handleDisplayTick(at timestamp: TimeInterval) {
         if let frame = resampler.tick(at: timestamp) {
             feed(frame)
+        }
+        if let sample = transform?.resampler.tick(at: timestamp) {
+            stepTransform(sample)
         }
         if engine.wantsMomentumTicks {
             momentumTick(at: timestamp)

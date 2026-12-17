@@ -75,3 +75,70 @@ public protocol RawTouchGesturePosting: AnyObject {
     func postSmartZoom()
     func postNavigationSwipe(_ direction: RawTouchSwipeDirection)
 }
+
+/// Display pacing for a transform: its samples (one per scan) are read
+/// back at each display tick, `latency` behind it, interpolated between
+/// the two samples around that time and held at the newest once past it —
+/// a transform is never extrapolated. What the tick returns goes to the
+/// stepper, so zoom and rotate alternate per display frame as from a
+/// trackpad.
+struct TransformResampler {
+    var latency: TimeInterval = 0
+    private var samples: [RawTouchTransformSample] = []
+    private var lastEmitted: RawTouchTransformSample?
+
+    /// How much history is kept behind the newest sample.
+    static let retention: TimeInterval = 0.100
+
+    var isTracking: Bool {
+        !samples.isEmpty
+    }
+
+    mutating func ingest(_ sample: RawTouchTransformSample) {
+        samples.append(sample)
+        let cutoff = sample.timestamp - Self.retention
+        while samples.count > 2, samples[1].timestamp <= cutoff {
+            samples.removeFirst()
+        }
+    }
+
+    /// The sample for the tick at `outputTime`, or nil when it is before the
+    /// first sample or unchanged since the last tick.
+    mutating func tick(at outputTime: TimeInterval) -> RawTouchTransformSample? {
+        let target = outputTime - latency
+        guard let first = samples.first, target >= first.timestamp else {
+            return nil
+        }
+        var value = samples[samples.count - 1]
+        if let after = samples.firstIndex(where: { $0.timestamp > target }) {
+            let a = samples[after - 1]
+            let b = samples[after]
+            let f = (target - a.timestamp) / (b.timestamp - a.timestamp)
+            value = RawTouchTransformSample(
+                spreadMM: a.spreadMM + (b.spreadMM - a.spreadMM) * f,
+                twistMM: a.twistMM + (b.twistMM - a.twistMM) * f,
+                rotationDegrees: a.rotationDegrees + (b.rotationDegrees - a.rotationDegrees) * f,
+                timestamp: target)
+        }
+        return emit(value)
+    }
+
+    /// The newest sample, if the ticks have not shown it yet; then empty.
+    mutating func flush() -> RawTouchTransformSample? {
+        defer { samples.removeAll() }
+        guard let newest = samples.last else {
+            return nil
+        }
+        return emit(newest)
+    }
+
+    private mutating func emit(_ value: RawTouchTransformSample) -> RawTouchTransformSample? {
+        if let lastEmitted, lastEmitted.spreadMM == value.spreadMM, lastEmitted.twistMM == value.twistMM,
+            lastEmitted.rotationDegrees == value.rotationDegrees
+        {
+            return nil
+        }
+        lastEmitted = value
+        return value
+    }
+}

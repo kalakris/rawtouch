@@ -193,6 +193,7 @@ public final class RawTouchDeviceManager {
         pipeline = TouchScrollPipeline(
             configuration: configuration,
             poster: poster,
+            gesturePoster: RawTouchGesturePoster(),
             scheduler: eventThread,
             displayTicker: CVDisplayLinkTicker(eventThread: eventThread)
         )

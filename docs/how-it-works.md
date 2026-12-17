@@ -56,7 +56,14 @@ each phase becomes at most one gesture, decided once:
 - **A transform** posts zoom and rotate. Each step goes to whichever
   changed more since the last, so the two alternate as they do from an
   Apple trackpad; each begins the first time it is posted and both end
-  when the phase ends.
+  when the phase ends. Like scroll, a transform is paced by the display:
+  its samples are read back at each display refresh, interpolated, and
+  each refresh is one step.
+- **Posting.** Zoom, rotate, smart zoom and page swipes are gesture
+  events (event type 29) posted at the session event tap next to the
+  scroll events, in the shapes LinearMouse's GestureKit and WebKit's
+  CoreGraphics test headers use. They have not yet been checked against
+  what apps on current macOS accept.
 - **Taps** are judged over the whole touch, by its largest finger count
   and the context at that count. A pad's own taps are still the
   firmware's, confirmed by RawTouch; with smart zoom on, a two-finger
