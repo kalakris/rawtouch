@@ -329,6 +329,32 @@ final class GestureRecognizerDecisionTests: XCTestCase {
     }
 }
 
+extension GestureRecognizerDecisionTests {
+    /// Context lost mid-transform and back: the transform ends, and the
+    /// phase that starts when context returns sums from there, not from
+    /// before the loss.
+    func testContextReturnStartsTheTransformAfresh() {
+        let zoomOnly = GestureRecognizer.Settings(switches: RawTouchGestureSwitches(scroll: false, zoom: true))
+        var recognizer = GestureRecognizer()
+        func spread(_ d: Int, at t: TimeInterval, context: Bool = true) -> [GestureRecognizer.Output] {
+            recognizer.take(
+                scan([(0, 1000 - d, 500), (1, 1200 + d, 500)], at: t, scrollMode: context), settings: zoomOnly)
+        }
+        for step in 0...5 {
+            _ = spread(step * 19, at: 0.01 * Double(step))
+        }
+        XCTAssertEqual(spread(114, at: 0.06, context: false), [.transformEnded(0.06)])
+        var samples: [RawTouchTransformSample] = []
+        for step in 7...12 {
+            for case .transform(let sample) in spread(114 + (step - 6) * 19, at: 0.01 * Double(step)) {
+                samples.append(sample)
+            }
+        }
+        let first = try? XCTUnwrap(samples.first)
+        XCTAssertEqual(first?.spreadMM ?? 0, RawTouchGestureTuning.commitDistanceMM[2]!, accuracy: 0.01)
+    }
+}
+
 final class TransformStepperTests: XCTestCase {
     private func sample(spread: Double, twist: Double, degrees: Double) -> RawTouchTransformSample {
         RawTouchTransformSample(spreadMM: spread, twistMM: twist, rotationDegrees: degrees, timestamp: 0)

@@ -21,9 +21,8 @@ import RawTouchCore
 /// live. Nothing is posted.
 ///
 /// The output is the regression gate for single-contact behaviour: the
-/// goldens in `bench/captures/goldens/` were recorded from the pipeline as
-/// released, and any change to how a one-finger stream is turned into
-/// events shows up as a differing line.
+/// goldens in `bench/captures/goldens/` pin what a one-finger stream is
+/// turned into, so any change to it shows up as a differing line.
 public enum CaptureReplay {
     /// The two ways the app can schedule a gesture.
     public enum Pacing: String, CaseIterable {

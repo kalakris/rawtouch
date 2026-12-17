@@ -210,12 +210,7 @@ struct GestureRecognizer {
         }
         if n != fingers {
             fingers = n
-            gesture = nil
-            scrollOpen = false
-            translate = (0, 0)
-            spreadMM = 0
-            twistMM = 0
-            rotationDegrees = 0
+            startPhase()
         }
         guard n > 0 else {
             quietUntil = nil
@@ -225,9 +220,9 @@ struct GestureRecognizer {
             return out
         }
         guard scan.scrollMode else {
+            // Context returning starts the phase afresh.
             out += cancel(scan)
-            gesture = nil
-            scrollOpen = false
+            startPhase()
             return out
         }
 
@@ -255,6 +250,16 @@ struct GestureRecognizer {
             break
         }
         return out
+    }
+
+    /// Nothing committed, nothing summed.
+    private mutating func startPhase() {
+        gesture = nil
+        scrollOpen = false
+        translate = (0, 0)
+        spreadMM = 0
+        twistMM = 0
+        rotationDegrees = 0
     }
 
     /// The phase commits to `candidate`.

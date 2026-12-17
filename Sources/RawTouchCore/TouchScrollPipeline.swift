@@ -568,6 +568,12 @@ public final class TouchScrollPipeline {
             state.staleDeadline.disarm()
             sourceStates[source] = nil
         }
+        for source in heldTapConfirms.keys where padConfig(for: source) == nil {
+            heldTapConfirms.removeValue(forKey: source)?.invalidate()
+        }
+        for source in lastTwoFingerTap.keys where padConfig(for: source) == nil {
+            lastTwoFingerTap[source] = nil
+        }
 
         // Keep an in-flight gesture consistent with the new settings (gain,
         // direction signs, ballistics, momentum apply live; the resampler
