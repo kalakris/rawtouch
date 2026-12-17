@@ -2,6 +2,7 @@
 // Copyright (c) 2026 RawTouch contributors
 // Derived from LinearMouse — Copyright (c) 2021-2026 LinearMouse (MIT).
 
+import RawTouchTestSupport
 import XCTest
 
 @testable import RawTouchCore
@@ -477,19 +478,35 @@ final class RawTouchCapabilitiesTests: XCTestCase {
         XCTAssertEqual(capabilities?.pads.count, 8)
     }
 
-    /// Only protocol 4. Every other version is treated as non-streaming
-    /// rather than guessed at — even with the magic present, which the
-    /// fixture has.
+    /// Only protocols 4 and 5. Every other version is treated as
+    /// non-streaming rather than guessed at — even with the magic present,
+    /// which the fixture has.
     func testRejectsUnsupportedVersions() {
         var report = Self.go60Report
 
-        for version in [0x00, 0x01, 0x02, 0x03, 0x05, 0xFF] as [UInt8] {
+        for version in [0x00, 0x01, 0x02, 0x03, 0x06, 0xFF] as [UInt8] {
             report[0] = version
             XCTAssertNil(
                 RawTouchCapabilities.parse(reportBytes: report),
-                "protocol \(version) is not protocol 4"
+                "protocol \(version) is neither 4 nor 5"
             )
         }
+    }
+
+    /// Protocol 5 has protocol 4's feature layout; the version is kept, and
+    /// a slot's maximum contacts is read as it stands.
+    func testAcceptsProtocol5InBothFramings() {
+        let body = featureReportBytes(
+            protocolVersion: 5, padsPresent: 0x01, slots: [FeatureReportSlot(maxContacts: 5)])
+        for buffer in [body, [UInt8(0x04)] + body] {
+            let capabilities = RawTouchCapabilities.parse(reportBytes: buffer)
+            XCTAssertEqual(capabilities?.version, 5)
+            XCTAssertEqual(capabilities?.pads[0]?.maxContacts, 5)
+        }
+        var badMagic = body
+        badMagic[4] = 0
+        XCTAssertNil(RawTouchCapabilities.parse(reportBytes: badMagic))
+        XCTAssertNil(RawTouchCapabilities.parse(reportBytes: body + [0]), "16 + 8N exactly")
     }
 
     /// Over USB macOS prefixes the report ID, which is 0x04 — the same

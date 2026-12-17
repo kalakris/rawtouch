@@ -336,6 +336,7 @@ struct RawTouchEndpointRegistry: Equatable {
                 productName: entry.productName,
                 transport: entry.transport,
                 padIDs: entry.capabilities.pads.keys.sorted(),
+                protocolVersion: entry.capabilities.version,
                 // The keyboard's, not this connection's: one central
                 // answers every transport.
                 firmwareVersion: keyboardCapabilities(of: entry).firmwareVersion,

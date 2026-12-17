@@ -84,7 +84,7 @@ func showUpdateCheckReport(_ report: UpdateCheckReport) {
 /// the documentation line as a link. No styling beyond that.
 private func aboutCredits() -> NSAttributedString {
     let lines = AppVersion.current
-        .creditLines(protocolVersion: RawTouchCapabilities.protocolVersion)
+        .creditLines(protocolVersions: RawTouchCapabilities.supportedProtocolVersions)
 
     let paragraph = NSMutableParagraphStyle()
     paragraph.alignment = .center

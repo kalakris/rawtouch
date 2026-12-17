@@ -23,7 +23,7 @@ extension StatusFormatter {
         for endpoint: RawTouchStatus.Endpoint,
         configuration: RawTouchConfiguration = .init()
     ) -> String {
-        let proto = "protocol \(RawTouchCapabilities.protocolVersion)"
+        let proto = "protocol \(endpoint.protocolVersion)"
         guard let central = endpoint.firmwareVersion else {
             // Without the central's version the pads' have nothing to
             // disagree with; one honest fragment beats a list of halves.

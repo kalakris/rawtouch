@@ -64,13 +64,18 @@ public struct AppVersion: Equatable {
     /// the About panel, the update check and its `User-Agent` all go by.
     public static let current = AppVersion(bundle: .main)
 
-    /// The About panel's credits, one string per line: what protocol the
+    /// The About panel's credits, one string per line: what protocols the
     /// host speaks, the documentation link, and — when the bundle records
     /// one — which commit this is. `readmeLinkText` is the line the caller
     /// turns into a link.
-    public func creditLines(protocolVersion: Int) -> [String] {
+    public func creditLines(protocolVersions: [Int]) -> [String] {
+        let spoken =
+            protocolVersions.count == 1
+            ? "protocol \(protocolVersions[0])"
+            : "protocols " + protocolVersions.dropLast().map(String.init).joined(separator: ", ")
+                + " and \(protocolVersions.last!)"
         var lines = [
-            "Speaks protocol \(protocolVersion).",
+            "Speaks \(spoken).",
             Self.readmeLinkText,
         ]
         if let commit {

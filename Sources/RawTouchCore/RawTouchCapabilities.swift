@@ -58,8 +58,8 @@ public enum RawTouchScrollAxes: String, Codable, Equatable, CaseIterable {
 /// id is read but never judged either: no value of it, all-zero included,
 /// admits or rejects a keyboard.
 ///
-/// **Validation is all three of** the `magic`, a protocol version of
-/// exactly `protocolVersion`, and a body length of exactly
+/// **Validation is all three of** the `magic`, a protocol version in
+/// `supportedProtocolVersions`, and a body length of exactly
 /// `payloadLength(padSlots:)` for some slot count (at most
 /// `maximumPadSlots` are read; a longer body's extra slots are ignored, as
 /// the pads-present bitmask cannot name more). A body that fails any of
@@ -111,9 +111,11 @@ public struct RawTouchCapabilities: Equatable {
         headerLength + padSlotLength * padSlots
     }
 
-    /// The one protocol version this build consumes. Anything else is
+    /// The protocol versions this build consumes: 4 (one contact per input
+    /// report) and 5 (one scan per input report, `RawTouchInputReport`).
+    /// The feature report's layout is the same in both. Anything else is
     /// treated as non-streaming rather than guessed at.
-    public static let protocolVersion = 4
+    public static let supportedProtocolVersions = [4, 5]
 
     /// Capability bit masks in feature-report byte 2.
     public enum Capability {
@@ -232,14 +234,14 @@ public struct RawTouchCapabilities: Equatable {
             // The exact 16 + 8N shape, not merely "at least": the length is
             // part of what identifies the protocol.
             (reportBytes.count - Self.headerLength) % Self.padSlotLength == 0,
-            Int(reportBytes[0]) == Self.protocolVersion,
+            Self.supportedProtocolVersions.contains(Int(reportBytes[0])),
             Array(reportBytes[Self.magicOffset..<Self.magicOffset + Self.magic.count])
                 == Self.magic
         else {
             return nil
         }
 
-        version = Self.protocolVersion
+        version = Int(reportBytes[0])
         padsPresent = reportBytes[1]
         capabilityBits = reportBytes[2]
         // The central's module version: read, never rejected; 0 says

@@ -42,7 +42,7 @@ public struct RawTouchStatus: Equatable {
             /// The last acquire write failed: the keyboard stays in Standard
             /// mode on this endpoint. Other endpoints are unaffected.
             case failed
-            /// The endpoint validated as protocol v4 but its firmware has no
+            /// The endpoint validated as a supported protocol but its firmware has no
             /// host lease support; it is reported, never leased, never read.
             case unsupportedFirmware
         }
@@ -52,6 +52,8 @@ public struct RawTouchStatus: Equatable {
         public var transport: RawTouchTransport
         /// The pad IDs this endpoint reports, ascending.
         public var padIDs: [UInt8]
+        /// The protocol version its feature report declared.
+        public var protocolVersion: Int
         /// The `zmk-raw-touch` version this keyboard's central half reports,
         /// or nil when it reports none (firmware from before the feature
         /// report carried one).
@@ -89,6 +91,7 @@ public struct RawTouchStatus: Equatable {
             productName: String,
             transport: RawTouchTransport,
             padIDs: [UInt8],
+            protocolVersion: Int = 4,
             firmwareVersion: RawTouchFirmwareVersion? = nil,
             padFirmwareVersions: [UInt8: RawTouchFirmwareVersion] = [:],
             deviceID: String? = nil,
@@ -100,6 +103,7 @@ public struct RawTouchStatus: Equatable {
             self.productName = productName
             self.transport = transport
             self.padIDs = padIDs
+            self.protocolVersion = protocolVersion
             self.firmwareVersion = firmwareVersion
             self.padFirmwareVersions = padFirmwareVersions
             self.deviceID = deviceID

@@ -163,6 +163,9 @@ public final class RawTouchDeviceManager {
         var device: IOHIDDevice
         var id: RawTouchEndpointID
         var transport: RawTouchTransport
+        /// The protocol its feature report declared, which decides how its
+        /// input reports are read.
+        var protocolVersion: Int
         var awaitsFirmwareVersion: Bool
     }
 
@@ -818,6 +821,7 @@ public final class RawTouchDeviceManager {
                 device: open.device,
                 id: open.id,
                 transport: entry.transport,
+                protocolVersion: entry.capabilities.version,
                 awaitsFirmwareVersion: awaitingEndpoints.contains(open.id)
             )
         }
@@ -1006,27 +1010,15 @@ public final class RawTouchDeviceManager {
         }
 
         // Parse straight out of the callback's buffer — no per-report heap
-        // allocation. The payload may or may not repeat the report ID as its
-        // first byte, depending on the transport; `ReportFraming` knows the
-        // rule and says where the frame starts.
-        let payload = UnsafeRawBufferPointer(start: bytes, count: length)
+        // allocation — by the layout of the protocol this device declared.
+        // The payload may or may not repeat the report ID as its first
+        // byte, depending on the transport; the parser knows the rule.
+        let arrival = ProcessInfo.processInfo.systemUptime
         guard
-            let offset = ReportFraming.payloadOffset(
-                bufferLength: length,
-                firstByte: length > 0 ? bytes[0] : nil,
-                reportID: UInt8(RawTouchFrame.reportID),
-                payloadLength: RawTouchFrame.payloadLength
-            )
-        else {
-            // Too short to be a frame either way: drop silently.
-            return
-        }
-
-        guard
-            var frame = RawTouchFrame(
-                reportBytes: payload,
-                offset: offset,
-                timestamp: ProcessInfo.processInfo.systemUptime
+            var report = RawTouchInputReport.parse(
+                buffer: UnsafeRawBufferPointer(start: bytes, count: length),
+                protocolVersion: endpoint.protocolVersion,
+                timestamp: arrival
             )
         else {
             // Malformed/short report: drop silently (never crash).
@@ -1034,29 +1026,41 @@ public final class RawTouchDeviceManager {
         }
         // Not on the wire: the endpoint the report came in on is the host's
         // knowledge. Its transport is for the log; its ID, with the pad ID,
-        // is the frame's source — and a frame still queued when its endpoint
-        // is replaced carries the old ID, which the pipeline no longer
-        // knows, so it is dropped there.
-        frame.transport = endpoint.transport
-        frame.endpoint = endpoint.id
+        // is the report's source — and a report still queued when its
+        // endpoint is replaced carries the old ID, which the pipeline no
+        // longer knows, so it is dropped there.
+        switch report {
+        case .frame(var frame):
+            frame.transport = endpoint.transport
+            frame.endpoint = endpoint.id
+            report = .frame(frame)
+        case .scan(var scan):
+            scan.transport = endpoint.transport
+            scan.endpoint = endpoint.id
+            report = .scan(scan)
+        }
 
         // Almost always false, and then this costs one branch: only a
         // keyboard with a pad whose half has not announced its firmware
         // version is watched, and only until it does (or is given up on).
         if endpoint.awaitsFirmwareVersion {
             noteFrameForFirmwareVersion(
-                source: RawTouchSourceID(endpoint: endpoint.id, padID: frame.padID),
-                touched: frame.touched,
-                now: frame.timestamp
+                source: RawTouchSourceID(endpoint: endpoint.id, padID: report.padID),
+                touched: report.touched,
+                now: arrival
             )
         }
 
-        if eventThread.isCurrent {
-            pipeline.handle(wireFrame: frame)
-        } else {
-            eventThread.perform { [pipeline] in
-                pipeline.handle(wireFrame: frame)
+        let deliver = { [pipeline] in
+            switch report {
+            case .frame(let frame): pipeline.handle(wireFrame: frame)
+            case .scan(let scan): pipeline.handle(wireScan: scan)
             }
+        }
+        if eventThread.isCurrent {
+            deliver()
+        } else {
+            eventThread.perform(deliver)
         }
     }
 }

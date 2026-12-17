@@ -49,18 +49,19 @@ public struct FeatureReportSlot {
     }
 }
 
-/// A protocol-4 feature-report body (no report-ID prefix): the 16-byte
+/// A feature-report body (protocol 4 unless `protocolVersion` says 5) (no report-ID prefix): the 16-byte
 /// header — version, pads present, capability bits, the central's packed
 /// module version, the "RAWT" magic, the device id — then one slot per
 /// entry of `slots`.
 public func featureReportBytes(
+    protocolVersion: UInt8 = 4,
     padsPresent: UInt8 = 0x03,
     capabilityBits: UInt8 = RawTouchCapabilities.Capability.hostLease,
     centralVersion: UInt8 = 0,
     deviceID: [UInt8] = [UInt8](repeating: 0, count: RawTouchCapabilities.deviceIDLength),
     slots: [FeatureReportSlot] = [FeatureReportSlot(), FeatureReportSlot()]
 ) -> [UInt8] {
-    [UInt8(RawTouchCapabilities.protocolVersion), padsPresent, capabilityBits, centralVersion]
+    [protocolVersion, padsPresent, capabilityBits, centralVersion]
         + RawTouchCapabilities.magic
         + deviceID
         + slots.flatMap(\.bytes)
