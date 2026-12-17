@@ -72,3 +72,24 @@ p90 lands at or within 1 ms of the knee on every path; p85 sits about
 1 ms under it on the BLE paths with a visibly wider delta spread. The
 unit tests replay the same files through `RawTouchLatencyEstimator` and
 check that it settles where the table says.
+
+## Replay goldens
+
+`goldens/` pins what the pipeline posts for every capture, and for a
+hand-built stream of the cases the captures never reach (taps, a catch,
+context loss mid-touch, the stale-touch watchdog, a lease lapse):
+`CaptureReplayGoldenTests` feeds every row through the real pipeline and
+poster with the shipped default settings, simulated 120 Hz display ticks
+and timers, in both pacings, and compares the result with the golden
+file. A golden line is one stretch of pipeline activity (touching,
+coasting or idle): its time span, how many lines it logged and a digest of
+them. To see the full logs, or to record new goldens after a change meant
+to alter single-contact output:
+
+```sh
+RAWTOUCH_DUMP_REPLAYS=/some/dir swift test --filter CaptureReplayGoldenTests
+RAWTOUCH_WRITE_GOLDENS=1 swift test --filter CaptureReplayGoldenTests
+```
+
+`capture-trace.txt` pins what `CaptureTrace` (the bench's loader) reads
+from each file.
