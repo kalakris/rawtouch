@@ -189,11 +189,14 @@ public final class RawTouchDeviceManager {
     ) {
         self.configuration = configuration
         self.systemPrefersNaturalScrolling = systemPrefersNaturalScrolling
-        poster = RawTouchScrollPoster()
+        // One own-window check for both posters: a gesture over RawTouch's
+        // own window posts nothing, whatever kind it is.
+        let windowOwnership = CGWindowPointerOwnership()
+        poster = RawTouchScrollPoster(windowOwnership: windowOwnership)
         pipeline = TouchScrollPipeline(
             configuration: configuration,
             poster: poster,
-            gesturePoster: RawTouchGesturePoster(),
+            gesturePoster: RawTouchGesturePoster(windowOwnership: windowOwnership),
             scheduler: eventThread,
             displayTicker: CVDisplayLinkTicker(eventThread: eventThread)
         )

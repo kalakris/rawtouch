@@ -21,8 +21,33 @@ private func double(_ event: CGEvent, _ raw: UInt32) -> Double {
 final class RawTouchGesturePosterTests: XCTestCase {
     private var events: [CGEvent] = []
 
-    private func makePoster() -> RawTouchGesturePoster {
-        RawTouchGesturePoster(eventSink: { [unowned self] in events.append($0) }, modifierFlags: { [] }, now: { 2.5 })
+    private func makePoster(ownership: FakePointerWindowOwnership = .init()) -> RawTouchGesturePoster {
+        RawTouchGesturePoster(
+            eventSink: { [unowned self] in events.append($0) }, modifierFlags: { [] }, now: { 2.5 },
+            windowOwnership: ownership)
+    }
+
+    /// Over RawTouch's own window nothing is posted: a transform is judged
+    /// at its first step and held until both streams end, even if the
+    /// pointer leaves meanwhile; discrete gestures are judged each time.
+    func testNothingIsPostedForAGestureThatBeganOverOwnWindow() {
+        let ownership = FakePointerWindowOwnership(isOverOwnWindow: true)
+        let poster = makePoster(ownership: ownership)
+        poster.post(.magnify(0.01, .began))
+        ownership.isOverOwnWindow = false
+        poster.post(.rotate(2, .began))
+        poster.post(.magnify(0, .ended))
+        poster.post(.rotate(0, .ended))
+        XCTAssertTrue(events.isEmpty, "the whole transform is suppressed")
+        XCTAssertEqual(ownership.callCount, 1, "judged once per transform")
+
+        poster.post(.magnify(0.01, .began))
+        XCTAssertEqual(events.count, 1, "the next transform is judged afresh")
+
+        ownership.isOverOwnWindow = true
+        poster.postSmartZoom()
+        poster.postNavigationSwipe(.right)
+        XCTAssertEqual(events.count, 1)
     }
 
     func testMagnifyAndRotateCarryTheirTypeValueAndPhase() {
@@ -77,7 +102,8 @@ final class TouchScrollPipelineTransformPacingTests: XCTestCase {
                 eventSink: sink, modifierFlags: { [] }, now: { [unowned self] in now },
                 windowOwnership: FakePointerWindowOwnership()),
             gesturePoster: RawTouchGesturePoster(
-                eventSink: sink, modifierFlags: { [] }, now: { [unowned self] in now }),
+                eventSink: sink, modifierFlags: { [] }, now: { [unowned self] in now },
+                windowOwnership: FakePointerWindowOwnership()),
             scheduler: FakeTimerScheduler(),
             displayTicker: ticker,
             now: { [unowned self] in now },

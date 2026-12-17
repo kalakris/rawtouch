@@ -14,20 +14,35 @@ import Foundation
 /// on this macOS accept; the directions in particular (rotation sense,
 /// which swipe mask is back) are unverified.
 ///
+/// Like the scroll poster, it posts nothing for a gesture that began with
+/// the pointer over one of RawTouch's own windows (`PointerWindowOwnership`,
+/// the same check): a transform is judged once, at its first step, and the
+/// answer holds until both of its streams have ended; smart zoom and page
+/// swipes are judged as they happen.
+///
 /// Must only be used from the event thread.
 public final class RawTouchGesturePoster: RawTouchGesturePosting {
     private let eventSink: (CGEvent) -> Void
     private let modifierFlags: () -> CGEventFlags
     private let now: () -> TimeInterval
+    private let windowOwnership: PointerWindowOwnership
+
+    /// The transform's zoom and rotate streams that have begun and not yet
+    /// ended, and whether that transform is being suppressed.
+    private var zoomOpen = false
+    private var rotateOpen = false
+    private var suppressingTransform = false
 
     public init(
         eventSink: @escaping (CGEvent) -> Void = { $0.post(tap: .cgSessionEventTap) },
         modifierFlags: @escaping () -> CGEventFlags = ModifierFlagsProvider.current,
-        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        windowOwnership: PointerWindowOwnership = CGWindowPointerOwnership()
     ) {
         self.eventSink = eventSink
         self.modifierFlags = modifierFlags
         self.now = now
+        self.windowOwnership = windowOwnership
     }
 
     private var timestamp: CGEventTimestamp {
@@ -35,6 +50,16 @@ public final class RawTouchGesturePoster: RawTouchGesturePosting {
     }
 
     public func post(_ step: RawTouchTransformStep) {
+        if !zoomOpen, !rotateOpen {
+            suppressingTransform = windowOwnership.pointerIsOverOwnWindow()
+        }
+        switch step {
+        case .magnify(_, let phase): zoomOpen = phase != .ended
+        case .rotate(_, let phase): rotateOpen = phase != .ended
+        }
+        guard !suppressingTransform else {
+            return
+        }
         let event: CGEvent?
         switch step {
         case .magnify(let delta, let phase):
@@ -50,6 +75,9 @@ public final class RawTouchGesturePoster: RawTouchGesturePosting {
     }
 
     public func postSmartZoom() {
+        guard !windowOwnership.pointerIsOverOwnWindow() else {
+            return
+        }
         if let event = makeZoomToggleGestureEvent(flags: modifierFlags(), timestamp: timestamp) {
             eventSink(event)
         }
@@ -64,6 +92,9 @@ public final class RawTouchGesturePoster: RawTouchGesturePosting {
         case .right: mask = .swipeLeft
         case .left: mask = .swipeRight
         case .up, .down: return
+        }
+        guard !windowOwnership.pointerIsOverOwnWindow() else {
+            return
         }
         for event in makeNavigationSwipeGestureEvents(mask, flags: modifierFlags(), timestamp: timestamp) {
             eventSink(event)
