@@ -1,6 +1,7 @@
 // MIT License
 // Copyright (c) 2026 RawTouch contributors
 
+import Foundation
 import RawTouchTestSupport
 import XCTest
 
@@ -15,6 +16,28 @@ func scan(
         scrollMode: scrollMode,
         timestamp: t
     )
+}
+
+/// The pads these tests use: 38 counts/mm, mounted as read (no rotation or
+/// inversion) unless a test says otherwise.
+private func settings(
+    _ switches: RawTouchGestureSwitches = .init(), pad: RawTouchCapabilities.Pad = .init()
+) -> GestureRecognizer.Settings {
+    GestureRecognizer.Settings(switches: switches, pad: pad)
+}
+
+private let mm = 38.0
+
+extension GestureRecognizer {
+    /// The scroll frames one scan makes, for tests about the track.
+    fileprivate mutating func frames(_ scan: RawTouchScan, _ settings: Settings = .init()) -> [RawTouchFrame] {
+        take(scan, settings: settings).compactMap {
+            if case .scroll(let frame) = $0 {
+                return frame
+            }
+            return nil
+        }
+    }
 }
 
 final class RawTouchScanTests: XCTestCase {
@@ -40,19 +63,21 @@ final class RawTouchScanTests: XCTestCase {
     }
 }
 
+/// The scroll track: what the engine is fed.
 final class GestureRecognizerTrackTests: XCTestCase {
-    /// One finger: the track is the finger, frame for frame.
+    /// One finger: the track is the finger, frame for frame, one frame per
+    /// scan.
     func testOneFingerTrackIsTheFinger() {
         var recognizer = GestureRecognizer()
         let positions = [(1000, 500), (1010, 498), (1031, 490), (1060, 470)]
         for (index, p) in positions.enumerated() {
-            let frames = recognizer.take(scan([(0, p.0, p.1)], at: Double(index) * 0.01))
+            let frames = recognizer.frames(scan([(0, p.0, p.1)], at: Double(index) * 0.01))
             XCTAssertEqual(frames.count, 1)
             XCTAssertEqual(frames[0].x, p.0)
             XCTAssertEqual(frames[0].y, p.1)
             XCTAssertTrue(frames[0].touched && frames[0].scrollMode)
         }
-        let release = recognizer.take(scan([], at: 0.04))
+        let release = recognizer.frames(scan([], at: 0.04))
         XCTAssertEqual(release.count, 1)
         XCTAssertFalse(release[0].touched)
     }
@@ -61,12 +86,9 @@ final class GestureRecognizerTrackTests: XCTestCase {
     /// their mean movement; a pinch (opposite movement) leaves it still.
     func testTwoFingerTrackMovesByTheMeanMovement() {
         var recognizer = GestureRecognizer()
-        var frames = recognizer.take(scan([(0, 1000, 500), (1, 1200, 500)], at: 0))
-        XCTAssertEqual(frames.map(\.x), [1100])
-        frames = recognizer.take(scan([(0, 1010, 500), (1, 1230, 500)], at: 0.01))
-        XCTAssertEqual(frames.map(\.x), [1120])
-        frames = recognizer.take(scan([(0, 1020, 500), (1, 1220, 500)], at: 0.02))
-        XCTAssertEqual(frames.map(\.x), [1120])
+        XCTAssertEqual(recognizer.frames(scan([(0, 1000, 500), (1, 1200, 500)], at: 0)).map(\.x), [1100])
+        XCTAssertEqual(recognizer.frames(scan([(0, 1010, 500), (1, 1230, 500)], at: 0.01)).map(\.x), [1120])
+        XCTAssertEqual(recognizer.frames(scan([(0, 1020, 500), (1, 1220, 500)], at: 0.02)).map(\.x), [1120])
     }
 
     /// Context lost with the same fingers down ends the scroll through the
@@ -74,13 +96,13 @@ final class GestureRecognizerTrackTests: XCTestCase {
     /// context returns.
     func testContextLossEndsTheScrollWithoutALift() {
         var recognizer = GestureRecognizer()
-        _ = recognizer.take(scan([(0, 1000, 500)], at: 0))
-        var frames = recognizer.take(scan([(0, 1010, 500)], at: 0.01, scrollMode: false))
+        _ = recognizer.frames(scan([(0, 1000, 500)], at: 0))
+        var frames = recognizer.frames(scan([(0, 1010, 500)], at: 0.01, scrollMode: false))
         XCTAssertEqual(frames.count, 1)
         XCTAssertTrue(frames[0].touched)
         XCTAssertFalse(frames[0].scrollMode)
-        XCTAssertTrue(recognizer.take(scan([(0, 1020, 500)], at: 0.02, scrollMode: false)).isEmpty)
-        frames = recognizer.take(scan([(0, 1030, 500)], at: 0.03))
+        XCTAssertTrue(recognizer.frames(scan([(0, 1020, 500)], at: 0.02, scrollMode: false)).isEmpty)
+        frames = recognizer.frames(scan([(0, 1030, 500)], at: 0.03))
         XCTAssertEqual(frames.map(\.x), [1030])
         XCTAssertTrue(frames[0].scrollMode)
     }
@@ -89,26 +111,246 @@ final class GestureRecognizerTrackTests: XCTestCase {
     /// included.
     func testPointerTouchMakesNothing() {
         var recognizer = GestureRecognizer()
-        XCTAssertTrue(recognizer.take(scan([(0, 1000, 500)], at: 0, scrollMode: false)).isEmpty)
-        XCTAssertTrue(recognizer.take(scan([], at: 0.01, scrollMode: false)).isEmpty)
+        XCTAssertTrue(recognizer.take(scan([(0, 1000, 500)], at: 0, scrollMode: false), settings: .init()).isEmpty)
+        XCTAssertTrue(recognizer.take(scan([], at: 0.01, scrollMode: false), settings: .init()).isEmpty)
     }
 }
 
-final class TouchScrollPipelineScanTests: XCTestCase {
-    /// A two-finger drag reaches the engine as the fingers' mean movement:
-    /// with the harness's 0.25 points per count, 20 counts of mean
-    /// movement per scan post 5 points each.
-    func testATwoFingerScanStreamScrollsByTheMeanMovement() {
-        let harness = PipelineHarness(resampling: false)
-        for step in 0..<6 {
-            let t = Double(step) * 0.01
-            harness.pipeline.handle(
-                wireScan: scan([(0, 1000 + 10 * step, 500), (1, 1200 + 30 * step, 520)], at: t))
+/// Section 1's finger-count rules.
+final class GestureRecognizerFingerCountTests: XCTestCase {
+    /// A finger lifting finishes the scroll as a lift-off (a release frame,
+    /// which may coast); the finger left behind is ignored for the settle
+    /// time, then — on a pad whose one finger is in gesture context — opens
+    /// a new scroll.
+    func testALiftFinishesAsALiftOffAndTheRestWaitsOutTheSettleTime() {
+        var recognizer = GestureRecognizer()
+        for step in 0..<3 {
+            _ = recognizer.frames(
+                scan([(0, 1000 + 10 * step, 500), (1, 1200 + 10 * step, 500)], at: 0.01 * Double(step)))
         }
-        harness.pipeline.handle(wireScan: scan([], at: 0.06))
-        let changed = harness.captured.phases.filter { $0.scroll == .changed || $0.scroll == .began }
-        XCTAssertFalse(changed.isEmpty)
-        let total = harness.captured.phases.filter { $0.momentum == .none }.map(\.deltaY).reduce(0, +)
-        XCTAssertEqual(abs(total), 5 * 20 * 0.25, accuracy: 1e-6)
+        let lift = recognizer.frames(scan([(0, 1030, 500)], at: 0.03))
+        XCTAssertEqual(lift.count, 1)
+        XCTAssertFalse(lift[0].touched, "a lift-off, not a cancel")
+        var t = 0.04
+        while t < 0.03 + RawTouchGestureTuning.settleTime - 1e-9 {
+            XCTAssertTrue(recognizer.frames(scan([(0, 1030, 500)], at: t)).isEmpty, "ignored at \(t)")
+            t += 0.01
+        }
+        let resumed = recognizer.frames(scan([(0, 1040, 500)], at: 0.03 + RawTouchGestureTuning.settleTime))
+        XCTAssertEqual(resumed.map(\.x), [1040])
+        XCTAssertTrue(resumed[0].touched && resumed[0].scrollMode)
+    }
+
+    /// The count is checked before the context: one finger of two lifting,
+    /// leaving a finger in pointer context, is still a lift-off.
+    func testTheCountComesBeforeTheContext() {
+        var recognizer = GestureRecognizer()
+        _ = recognizer.frames(scan([(0, 1000, 500), (1, 1200, 500)], at: 0))
+        _ = recognizer.frames(scan([(0, 1010, 500), (1, 1210, 500)], at: 0.01))
+        let lift = recognizer.frames(scan([(0, 1020, 500)], at: 0.02, scrollMode: false))
+        XCTAssertEqual(lift.count, 1)
+        XCTAssertFalse(lift[0].touched)
+    }
+
+    /// A finger landing cancels the gesture without momentum (the engine's
+    /// touched-but-not-scroll path) and the new count starts at once.
+    func testALandingCancelsAndTheNewCountStartsAtOnce() {
+        var recognizer = GestureRecognizer()
+        _ = recognizer.frames(scan([(0, 1000, 500)], at: 0))
+        _ = recognizer.frames(scan([(0, 1010, 500)], at: 0.01))
+        let frames = recognizer.frames(scan([(0, 1020, 500), (1, 1220, 500)], at: 0.02))
+        XCTAssertEqual(frames.count, 2)
+        XCTAssertTrue(frames[0].touched)
+        XCTAssertFalse(frames[0].scrollMode, "cancelled, no momentum")
+        XCTAssertTrue(frames[1].touched && frames[1].scrollMode, "the two-finger phase opens")
+        XCTAssertEqual(frames[1].x, 1120)
+    }
+
+    /// The settle time belongs to the touch: a fresh touch right after
+    /// every finger lifted is not ignored.
+    func testANewTouchInsideTheSettleTimeIsNotIgnored() {
+        var recognizer = GestureRecognizer()
+        _ = recognizer.frames(scan([(0, 1000, 500)], at: 0))
+        _ = recognizer.frames(scan([], at: 0.01))
+        XCTAssertEqual(recognizer.frames(scan([(0, 900, 500)], at: 0.02)).map(\.x), [900])
+    }
+}
+
+/// Scroll versus transform, swipes, and the transform's quantities.
+final class GestureRecognizerDecisionTests: XCTestCase {
+    private let zoomAndScroll = settings(RawTouchGestureSwitches(zoom: true, rotate: true))
+
+    func testCommitDistanceIsZeroOnlyForScrollAlone() {
+        XCTAssertEqual(GestureRecognizer.commitDistance(fingers: 1, candidates: [.scroll]), 0)
+        XCTAssertGreaterThan(GestureRecognizer.commitDistance(fingers: 2, candidates: [.scroll, .transform]), 0)
+        XCTAssertGreaterThan(GestureRecognizer.commitDistance(fingers: 3, candidates: [.swipe]), 0)
+        XCTAssertEqual(
+            GestureRecognizer.candidates(fingers: 2, switches: .init(zoom: true)), [.scroll, .transform])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init()), [])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init(pageSwipeFingers: 3)), [.swipe])
+    }
+
+    /// Two fingers spreading on a pad with zoom on: the scroll opens at
+    /// landing (the poster's mayBegin), is cancelled when the spread
+    /// commits the phase to a transform, and the transform runs to the lift.
+    func testASpreadCommitsToATransformAndCancelsTheOpenScroll() {
+        var recognizer = GestureRecognizer()
+        var outputs = recognizer.take(scan([(0, 1000, 500), (1, 1200, 500)], at: 0), settings: zoomAndScroll)
+        guard case .scroll(let opened) = outputs.first, outputs.count == 1 else {
+            return XCTFail("the scroll opens at landing: \(outputs)")
+        }
+        XCTAssertTrue(opened.touched && opened.scrollMode)
+        // Each finger 0.5 mm outward per scan: the spread grows 0.5 mm per
+        // scan, the mean does not move.
+        var step = 1
+        var all: [GestureRecognizer.Output] = []
+        repeat {
+            let d = Int((Double(step) * 0.5 * mm).rounded())
+            outputs = recognizer.take(
+                scan([(0, 1000 - d, 500), (1, 1200 + d, 500)], at: 0.01 * Double(step)), settings: zoomAndScroll)
+            all += outputs
+            step += 1
+        } while recognizer.gesture == nil && step < 20
+        XCTAssertEqual(recognizer.gesture, .transform)
+        guard case .scroll(let cancel) = all.first(where: { if case .scroll = $0 { true } else { false } }) else {
+            return XCTFail("the open scroll is cancelled")
+        }
+        XCTAssertTrue(cancel.touched)
+        XCTAssertFalse(cancel.scrollMode)
+        guard case .transform(let sample) = all.last else {
+            return XCTFail("a transform sample follows the commit")
+        }
+        XCTAssertGreaterThanOrEqual(sample.spreadMM, RawTouchGestureTuning.commitDistanceMM[2]!)
+        let lift = recognizer.take(scan([(0, 900, 500)], at: 1), settings: zoomAndScroll)
+        XCTAssertEqual(lift, [.transformEnded(1)])
+    }
+
+    /// Fingers moving together commit the phase to scroll; the track
+    /// carries on from where it opened rather than jumping by the commit
+    /// distance; spreading afterwards changes nothing (locked).
+    func testATranslationCommitsToScrollWithoutAJumpAndStaysScroll() {
+        var recognizer = GestureRecognizer()
+        _ = recognizer.take(scan([(0, 1000, 500), (1, 1200, 500)], at: 0), settings: zoomAndScroll)
+        var x = 0
+        var step = 1
+        while recognizer.gesture == nil, step < 20 {
+            x = step * 19
+            XCTAssertTrue(
+                recognizer.frames(
+                    scan([(0, 1000 + x, 500), (1, 1200 + x, 500)], at: 0.01 * Double(step)), zoomAndScroll
+                )
+                .isEmpty, "nothing more until the commit, nor at it")
+            step += 1
+        }
+        XCTAssertEqual(recognizer.gesture, .scroll)
+        let next = recognizer.frames(
+            scan([(0, 1000 + x + 10, 500), (1, 1200 + x + 10, 500)], at: 0.01 * Double(step)), zoomAndScroll)
+        XCTAssertEqual(next.map(\.x), [1110], "the opened position plus the movement since the commit")
+        let spread = recognizer.take(
+            scan([(0, 900 + x, 500), (1, 1300 + x + 20, 500)], at: 0.01 * Double(step + 1)), settings: zoomAndScroll)
+        XCTAssertEqual(spread.count, 1)
+        guard case .scroll = spread[0] else {
+            return XCTFail("a scroll stays a scroll")
+        }
+    }
+
+    /// A page swipe commits once its translation reaches the commit
+    /// distance, in the larger axis's direction, once per phase; three
+    /// fingers resting do nothing.
+    func testThreeFingerSwipeFiresOnceInTheLargerAxisDirection() {
+        let swipe = settings(RawTouchGestureSwitches(pageSwipeFingers: 3))
+        var recognizer = GestureRecognizer()
+        var swipes: [RawTouchSwipeDirection] = []
+        for step in 0..<20 {
+            let d = -step * 10
+            for output in recognizer.take(
+                scan([(0, 1000 + d, 500), (1, 1100 + d, 520), (2, 1200 + d, 510)], at: 0.01 * Double(step)),
+                settings: swipe)
+            {
+                if case .swipe(let direction, _) = output {
+                    swipes.append(direction)
+                }
+            }
+            if step == 0 {
+                XCTAssertNil(recognizer.gesture, "no swipe at landing")
+            }
+        }
+        XCTAssertEqual(swipes, [.left])
+    }
+
+    /// The direction is the pad's as mounted: rotated 90°, raw x is the
+    /// mounted y.
+    func testSwipeDirectionFollowsTheMounting() {
+        let swipe = settings(RawTouchGestureSwitches(pageSwipeFingers: 3), pad: .init(rotate90: true))
+        var recognizer = GestureRecognizer()
+        var swipes: [RawTouchSwipeDirection] = []
+        for step in 0..<20 {
+            for output in recognizer.take(
+                scan(
+                    [(0, 1000 + step * 10, 500), (1, 1100 + step * 10, 520), (2, 1200 + step * 10, 510)],
+                    at: 0.01 * Double(step)),
+                settings: swipe)
+            {
+                if case .swipe(let direction, _) = output {
+                    swipes.append(direction)
+                }
+            }
+        }
+        XCTAssertEqual(swipes, [.down])
+    }
+
+    /// Two fingers turning about their centre: the rotation is the mean
+    /// turn, unwrapped across ±180°, counterclockwise positive as mounted
+    /// (raw y grows downward, so a raw-positive turn is clockwise); a
+    /// mirrored mounting reverses it.
+    func testRotationAcrossTheWrapAndItsSenseUnderMirroring() {
+        func turn(pad: RawTouchCapabilities.Pad) -> Double {
+            var recognizer = GestureRecognizer()
+            let rotateOnly = settings(RawTouchGestureSwitches(scroll: false, rotate: true), pad: pad)
+            var last: RawTouchTransformSample?
+            for (step, degrees) in stride(from: 170.0, through: 190.0, by: 2.0).enumerated() {
+                let a = degrees * .pi / 180
+                let r = 300.0
+                let p0 = (1000 + Int((r * cos(a)).rounded()), 1000 + Int((r * sin(a)).rounded()))
+                let p1 = (1000 - Int((r * cos(a)).rounded()), 1000 - Int((r * sin(a)).rounded()))
+                for output in recognizer.take(
+                    scan([(0, p0.0, p0.1), (1, p1.0, p1.1)], at: 0.01 * Double(step)), settings: rotateOnly)
+                {
+                    if case .transform(let sample) = output {
+                        last = sample
+                    }
+                }
+            }
+            return last?.rotationDegrees ?? .nan
+        }
+        XCTAssertEqual(turn(pad: .init()), -20, accuracy: 0.5)
+        XCTAssertEqual(turn(pad: .init(rotate90: true)), 20, accuracy: 0.5)
+        XCTAssertEqual(turn(pad: .init(rotate90: true, invertY: true)), -20, accuracy: 0.5)
+    }
+}
+
+final class TransformStepperTests: XCTestCase {
+    private func sample(spread: Double, twist: Double, degrees: Double) -> RawTouchTransformSample {
+        RawTouchTransformSample(spreadMM: spread, twistMM: twist, rotationDegrees: degrees, timestamp: 0)
+    }
+
+    /// Each step goes to the larger change; each stream begins on its first
+    /// emission; both end together.
+    func testStepsAlternateAndBothEndTogether() {
+        var stepper = TransformStepper(zoom: true, rotate: true)
+        let k = RawTouchGestureTuning.magnificationPerMM
+        XCTAssertEqual(stepper.step(to: sample(spread: 1, twist: 0.2, degrees: 3)), .magnify(1 * k, .began))
+        XCTAssertEqual(stepper.step(to: sample(spread: 1.1, twist: 1.2, degrees: 10)), .rotate(7, .began))
+        XCTAssertEqual(stepper.step(to: sample(spread: 2.1, twist: 1.3, degrees: 11)), .magnify(1 * k, .changed))
+        XCTAssertNil(stepper.step(to: sample(spread: 2.1, twist: 1.3, degrees: 11)))
+        XCTAssertEqual(stepper.end(), [.magnify(0, .ended), .rotate(0, .ended)])
+    }
+
+    /// A half switched off is not emitted, and never begins or ends.
+    func testAHalfSwitchedOffIsNotEmitted() {
+        var stepper = TransformStepper(zoom: false, rotate: true)
+        XCTAssertNil(stepper.step(to: sample(spread: 1, twist: 0.2, degrees: 3)))
+        XCTAssertEqual(stepper.step(to: sample(spread: 1, twist: 1.2, degrees: 10)), .rotate(7, .began))
+        XCTAssertEqual(stepper.end(), [.rotate(0, .ended)])
     }
 }

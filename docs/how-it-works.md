@@ -21,6 +21,57 @@ Scroll events are posted at the session event tap, never the HID tap, so
 RawTouch composes with other mouse tools. Utilities that modify those
 synthetic events can still change the result.
 
+## Several fingers
+
+A pad that tracks several fingers reports **scans**: every finger down at
+one sample time, each with a stable id while it stays down (protocol 5;
+a protocol-4 report is a scan with one finger). The device clock, the
+sequence check, the 150 ms watchdog and the latency estimate run per
+scan, so they do not care how many fingers it carries.
+
+A touch runs from the first finger landing to the last lifting; each
+stretch of it with the same number of fingers down is a **phase**, and
+each phase becomes at most one gesture, decided once:
+
+- **A finger lifts:** the gesture ends as a lift-off (a scroll may
+  coast), and the fingers still down are ignored for a short settle time
+  before they act as the lower count. **A finger lands:** the gesture
+  ends without momentum and the new count takes over at once. The count
+  is checked before the gesture context, so one finger of two lifting off
+  a scroll is a lift-off even though the finger left behind is in
+  pointer context.
+- **Scroll or something else.** Each gesture the pad has switched on for
+  that finger count (`gestures`, see
+  [configuration](configuration.md#gestures)) measures its own quantity
+  in millimetres on the pad: the fingers' mean movement for scroll and
+  swipes, the change in their spread or their turn for a transform. The
+  largest commits once it passes a commit distance, and the phase stays
+  that gesture. A phase whose only candidate is scroll commits at once,
+  so a single-contact pad scrolls exactly as it always has.
+- **Scroll** feeds the scroll engine a synthetic one-finger track: the
+  fingers' mean position when the phase opened, moved by their mean
+  movement, at their mean strength. Where scroll is a candidate the track
+  opens as the fingers land, so apps see the scroll's `mayBegin` then, as
+  from a trackpad; a phase that becomes a transform cancels it.
+- **A transform** posts zoom and rotate. Each step goes to whichever
+  changed more since the last, so the two alternate as they do from an
+  Apple trackpad; each begins the first time it is posted and both end
+  when the phase ends.
+- **Taps** are judged over the whole touch, by its largest finger count
+  and the context at that count. A pad's own taps are still the
+  firmware's, confirmed by RawTouch; with smart zoom on, a two-finger
+  tap's confirm waits out the double-tap window, and a second two-finger
+  tap inside it is a smart zoom instead.
+
+One gesture runs at a time across every pad and keyboard: a transform
+holds it like a scroll does, and whatever ends a gesture (the watchdog,
+a lease lapse, a pad switched off) ends a transform too.
+
+The commit distances, the settle time, the tap limits, the double-tap
+window and the magnification per millimetre are provisional named
+constants (`RawTouchGestureTuning`) until recorded multi-finger traces
+set them.
+
 ## Modes and the host lease
 
 The keyboard scrolls on its own (Standard mode) unless a host holds a

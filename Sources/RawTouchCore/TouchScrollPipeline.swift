@@ -49,6 +49,8 @@ public final class TouchScrollPipeline {
     public static let staleTouchTimeout: TimeInterval = 0.150
 
     private let poster: RawTouchScrollPoster
+    /// Where zoom, rotate, smart zoom and page swipes go; nil drops them.
+    private let gesturePoster: RawTouchGesturePosting?
     private let scheduler: TimerScheduling
     private let now: () -> TimeInterval
 
@@ -76,6 +78,9 @@ public final class TouchScrollPipeline {
     private struct EndpointState {
         var descriptor: RawTouchEndpointDescriptor
         var padConfigs: [UInt8: TouchScrollEngine.Config]
+        /// What each enabled pad's recognizer runs on: its gesture switches
+        /// and geometry.
+        var gestureSettings: [UInt8: GestureRecognizer.Settings] = [:]
     }
 
     private var endpoints: [RawTouchEndpointID: EndpointState] = [:]
@@ -222,7 +227,9 @@ public final class TouchScrollPipeline {
         /// pointer-context touch elsewhere does not catch, but it fails the
         /// scroll-context condition anyway.)
         let caughtCoast: Bool
-        /// Whether every touched scan so far carried the scroll-mode flag.
+        /// Whether every scan at the touch's largest finger count so far
+        /// carried the scroll-mode flag: a two-finger tap lands and lifts
+        /// through one-finger scans, which belong to another chain.
         var scrollContext: Bool
         /// The furthest any finger has been from where it landed, raw
         /// counts, on either axis (Chebyshev distance).
@@ -238,8 +245,13 @@ public final class TouchScrollPipeline {
         }
 
         mutating func note(_ scan: RawTouchScan) {
-            scrollContext = scrollContext && scan.scrollMode
-            peakFingers = max(peakFingers, scan.contacts.count)
+            let n = scan.contacts.count
+            if n > peakFingers {
+                peakFingers = n
+                scrollContext = scan.scrollMode
+            } else if n == peakFingers {
+                scrollContext = scrollContext && scan.scrollMode
+            }
             for contact in scan.contacts {
                 let landed = down[contact.id] ?? (contact.x, contact.y)
                 down[contact.id] = landed
@@ -342,6 +354,7 @@ public final class TouchScrollPipeline {
     public init(
         configuration: RawTouchConfiguration = .init(),
         poster: RawTouchScrollPoster,
+        gesturePoster: RawTouchGesturePosting? = nil,
         scheduler: TimerScheduling,
         displayTicker: DisplayTicking? = nil,
         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -349,6 +362,7 @@ public final class TouchScrollPipeline {
     ) {
         self.configuration = configuration
         self.poster = poster
+        self.gesturePoster = gesturePoster
         self.scheduler = scheduler
         self.now = now
         self.pointsPerMM = pointsPerMM
@@ -521,6 +535,7 @@ public final class TouchScrollPipeline {
         var newEndpoints: [RawTouchEndpointID: EndpointState] = [:]
         for descriptor in descriptors {
             var configs: [UInt8: TouchScrollEngine.Config] = [:]
+            var gestureSettings: [UInt8: GestureRecognizer.Settings] = [:]
             for padID in descriptor.capabilities.pads.keys
             where self.configuration.isEnabled(forPad: padID, deviceKey: descriptor.deviceKey) {
                 let source = RawTouchSourceID(endpoint: descriptor.id, padID: padID)
@@ -531,8 +546,13 @@ public final class TouchScrollPipeline {
                     systemPrefersNatural: systemPrefersNatural,
                     pointsPerMM: source == activeSource ? gesturePointsPerMM : pointsPerMM
                 )
+                gestureSettings[padID] = GestureRecognizer.Settings(
+                    switches: self.configuration.resolvedGestures(forPad: padID, deviceKey: descriptor.deviceKey),
+                    pad: descriptor.capabilities.pads[padID] ?? .init()
+                )
             }
-            newEndpoints[descriptor.id] = EndpointState(descriptor: descriptor, padConfigs: configs)
+            newEndpoints[descriptor.id] = EndpointState(
+                descriptor: descriptor, padConfigs: configs, gestureSettings: gestureSettings)
         }
         // Read before the overwrite: the axis mapping the gesture in flight
         // is running on decides whether it can survive this edit.
@@ -743,6 +763,7 @@ public final class TouchScrollPipeline {
     /// momentum, a coasting tail ends), the series is closed on the wire,
     /// the momentum timer and display link stop, and ownership clears.
     private func endGesture() {
+        endTransform()
         for event in engine.interrupt() {
             poster.post(event, at: now())
         }
@@ -797,14 +818,81 @@ public final class TouchScrollPipeline {
         }
 
         let scan = noteScan(wireScan)
-        let frames = sourceStates[source]?.recognizer.take(scan) ?? []
+        let settings = endpoints[source.endpoint]?.gestureSettings[source.padID] ?? .init()
+        let outputs = sourceStates[source]?.recognizer.take(scan, settings: settings) ?? []
         var routed = false
-        for frame in frames where takeOwnershipIfStarting(frame) {
-            route(frame)
+        for output in outputs {
+            switch output {
+            case .scroll(let frame):
+                guard takeOwnershipIfStarting(frame) else {
+                    continue
+                }
+                route(frame)
+            case .transform(let sample):
+                guard takeTransformIfStarting(source, settings: settings) else {
+                    continue
+                }
+                if let step = transform?.stepper.step(to: sample) {
+                    gesturePoster?.post(step)
+                }
+            case .transformEnded:
+                guard source == activeSource, transform != nil else {
+                    continue
+                }
+                endTransform()
+            case .swipe(let direction, _):
+                guard activeSource == nil || activeSource == source else {
+                    continue
+                }
+                gesturePoster?.postNavigationSwipe(direction)
+            }
             routed = true
         }
         if routed {
             settle()
+        }
+    }
+
+    /// The transform phase in flight: its source is `activeSource`, which
+    /// it holds exactly as a scroll does, so everything that ends a gesture
+    /// (`endGesture`) ends it too.
+    private struct TransformState {
+        var stepper: TransformStepper
+    }
+
+    private var transform: TransformState?
+
+    /// Single-gesture arbitration for a transform sample: the source owns
+    /// a transform once it has one open, and opens one when nothing else
+    /// is in flight — a coast in flight is stopped, as a touch catches it.
+    private func takeTransformIfStarting(_ source: RawTouchSourceID, settings: GestureRecognizer.Settings) -> Bool {
+        if transform != nil {
+            return source == activeSource
+        }
+        guard activeSource == nil || engine.wantsMomentumTicks else {
+            return false
+        }
+        if activeSource != nil {
+            endGesture()
+        }
+        activeSource = source
+        transform = TransformState(
+            stepper: TransformStepper(zoom: settings.switches.zoom, rotate: settings.switches.rotate))
+        return true
+    }
+
+    /// Ends the transform in flight: every stream that began ends, and the
+    /// ownership clears unless a scroll is still running.
+    private func endTransform() {
+        guard let transform else {
+            return
+        }
+        for step in transform.stepper.end() {
+            gesturePoster?.post(step)
+        }
+        self.transform = nil
+        if !engine.isActive {
+            activeSource = nil
         }
     }
 
@@ -824,10 +912,57 @@ public final class TouchScrollPipeline {
         }
         sourceStates[source] = state
 
-        if let endedTouch, shouldConfirmTap(endedTouch, endedBy: scan) {
-            onTapConfirm?(source)
+        if let endedTouch {
+            touchEnded(endedTouch, by: scan)
         }
         return scan
+    }
+
+    /// The release time of each source's last two-finger tap, while a
+    /// second one could still make it a double tap.
+    private var lastTwoFingerTap: [RawTouchSourceID: TimeInterval] = [:]
+    /// Tap confirms held back for the double-tap window.
+    private var heldTapConfirms: [RawTouchSourceID: ScheduledTimer] = [:]
+
+    /// A touch ended with a real release: the taps. A pad's own tap is
+    /// confirmed (`shouldConfirmTap`); a two-finger tap on a pad with smart
+    /// zoom on is first held for `RawTouchGestureTuning.doubleTapWindow`,
+    /// because a second one inside it makes the pair a smart zoom (posted
+    /// by the host) instead of two taps — the conflict a real trackpad
+    /// has between a two-finger click and smart zoom.
+    private func touchEnded(_ touch: TouchRecord, by release: RawTouchScan) {
+        let source = release.source
+        let confirm = shouldConfirmTap(touch, endedBy: release)
+        let settings = endpoints[source.endpoint]?.gestureSettings[source.padID] ?? .init()
+        let twoFingerTap =
+            touch.peakFingers == 2 && touch.scrollContext
+            && release.timestamp - touch.downTimestamp <= RawTouchGestureTuning.tapMaximumDuration
+            && Double(touch.travel) / settings.countsPerMM <= RawTouchGestureTuning.tapMaximumTravelMM
+        guard settings.switches.smartZoom, twoFingerTap else {
+            if confirm {
+                onTapConfirm?(source)
+            }
+            return
+        }
+        if let last = lastTwoFingerTap[source], release.timestamp - last <= RawTouchGestureTuning.doubleTapWindow {
+            lastTwoFingerTap[source] = nil
+            heldTapConfirms.removeValue(forKey: source)?.invalidate()
+            if activeSource == nil || activeSource == source {
+                gesturePoster?.postSmartZoom()
+            }
+            return
+        }
+        lastTwoFingerTap[source] = release.timestamp
+        if confirm {
+            heldTapConfirms[source] = scheduler.scheduleTimer(
+                interval: RawTouchGestureTuning.doubleTapWindow, repeats: false
+            ) { [weak self] in
+                guard let self, heldTapConfirms.removeValue(forKey: source) != nil else {
+                    return
+                }
+                onTapConfirm?(source)
+            }
+        }
     }
 
     /// Single-gesture arbitration (`activeSource`): whether `frame`'s source
@@ -938,7 +1073,7 @@ public final class TouchScrollPipeline {
             poster.post(event, at: timestamp)
         }
         forwardGestureSummaryIfNew()
-        if !engine.isActive {
+        if !engine.isActive, transform == nil {
             activeSource = nil
         }
     }
@@ -1059,6 +1194,8 @@ public final class TouchScrollPipeline {
     /// Drops one source's bookkeeping (its stale-touch timer, device clock,
     /// seq tracking).
     private func dropSourceState(_ source: RawTouchSourceID) {
+        heldTapConfirms.removeValue(forKey: source)?.invalidate()
+        lastTwoFingerTap[source] = nil
         guard var state = sourceStates[source] else {
             return
         }
@@ -1078,6 +1215,11 @@ public final class TouchScrollPipeline {
             state.staleDeadline.disarm()
         }
         sourceStates.removeAll()
+        for timer in heldTapConfirms.values {
+            timer.invalidate()
+        }
+        heldTapConfirms.removeAll()
+        lastTwoFingerTap.removeAll()
         activeSource = nil
     }
 

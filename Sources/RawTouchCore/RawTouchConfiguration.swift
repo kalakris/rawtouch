@@ -336,6 +336,9 @@ public struct RawTouchConfiguration: Codable, Equatable {
         public var invertHorizontal: Bool?
         /// The scroll directions this pad produces; absent means both.
         public var axes: RawTouchScrollAxes?
+        /// Which multi-finger gestures this pad makes in gesture context;
+        /// absent means scroll only.
+        public var gestures: Gestures?
 
         public init(
             name: String? = nil,
@@ -344,7 +347,8 @@ public struct RawTouchConfiguration: Codable, Equatable {
             axis: RawTouchAxis? = nil,
             invert: Bool? = nil,
             invertHorizontal: Bool? = nil,
-            axes: RawTouchScrollAxes? = nil
+            axes: RawTouchScrollAxes? = nil,
+            gestures: Gestures? = nil
         ) {
             self.name = name
             self.enabled = enabled
@@ -353,7 +357,54 @@ public struct RawTouchConfiguration: Codable, Equatable {
             self.invert = invert
             self.invertHorizontal = invertHorizontal
             self.axes = axes
+            self.gestures = gestures
         }
+    }
+
+    /// The gestures one pad makes, mirroring the choices of macOS's own
+    /// Trackpad settings. Every key is optional; a gesture that is off is
+    /// never a candidate, so a pad with scroll alone (the default) behaves
+    /// exactly as a single-contact pad always has.
+    public struct Gestures: Codable, Equatable {
+        /// One finger on a dedicated gesture pad, or two: scroll.
+        public var scroll: Bool?
+        /// Two fingers pinching or spreading: zoom.
+        public var zoom: Bool?
+        /// Two fingers turning: rotate.
+        public var rotate: Bool?
+        /// Two-finger double tap: smart zoom.
+        public var smartZoom: Bool?
+        /// The finger count (3 or 4) whose swipe goes back or forward a
+        /// page; absent (or `false` in the file) is off.
+        public var swipeBetweenPages: Int?
+
+        public init(
+            scroll: Bool? = nil, zoom: Bool? = nil, rotate: Bool? = nil, smartZoom: Bool? = nil,
+            swipeBetweenPages: Int? = nil
+        ) {
+            self.scroll = scroll
+            self.zoom = zoom
+            self.rotate = rotate
+            self.smartZoom = smartZoom
+            self.swipeBetweenPages = swipeBetweenPages
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            scroll = try container.decodeIfPresent(Bool.self, forKey: .scroll)
+            zoom = try container.decodeIfPresent(Bool.self, forKey: .zoom)
+            rotate = try container.decodeIfPresent(Bool.self, forKey: .rotate)
+            smartZoom = try container.decodeIfPresent(Bool.self, forKey: .smartZoom)
+            // A finger count, or `false` for off.
+            if (try? container.decodeIfPresent(Bool.self, forKey: .swipeBetweenPages)) == false {
+                swipeBetweenPages = nil
+            } else {
+                swipeBetweenPages = try container.decodeIfPresent(Int.self, forKey: .swipeBetweenPages)
+            }
+        }
+
+        /// The finger counts a page swipe can use.
+        public static let pageSwipeFingerCounts = 3...4
     }
 
     /// Per-keyboard overrides (one `devices.<key>` entry).
@@ -462,6 +513,22 @@ extension RawTouchConfiguration {
         padOverrides(forPad: padID, deviceKey: deviceKey).axes ?? .both
     }
 
+    /// The gestures a pad makes, with every absent key at its default:
+    /// scroll on, everything else off. A page-swipe finger count outside
+    /// `Gestures.pageSwipeFingerCounts` is off.
+    public func resolvedGestures(forPad padID: UInt8, deviceKey: String? = nil) -> RawTouchGestureSwitches {
+        let own = padOverrides(forPad: padID, deviceKey: deviceKey).gestures ?? Gestures()
+        return RawTouchGestureSwitches(
+            scroll: own.scroll ?? true,
+            zoom: own.zoom ?? false,
+            rotate: own.rotate ?? false,
+            smartZoom: own.smartZoom ?? false,
+            pageSwipeFingers: own.swipeBetweenPages.flatMap {
+                Gestures.pageSwipeFingerCounts.contains($0) ? $0 : nil
+            }
+        )
+    }
+
     /// Builds the engine configuration for one pad from the device's
     /// self-reported geometry plus this configuration.
     ///
@@ -559,7 +626,8 @@ extension RawTouchConfiguration {
     private static let knownKeys: Any = {
         var configuration = RawTouchConfiguration()
         let pad = Pad(
-            name: "Pad", enabled: true, scale: 1, axis: .x, invert: false, invertHorizontal: false, axes: .both)
+            name: "Pad", enabled: true, scale: 1, axis: .x, invert: false, invertHorizontal: false, axes: .both,
+            gestures: Gestures(scroll: true, zoom: true, rotate: true, smartZoom: true, swipeBetweenPages: 3))
         configuration.devices = ["id:EXAMPLE": .init(enabled: true, name: "Example", pads: ["0": pad])]
         let data = try! JSONEncoder().encode(configuration)
         return try! JSONSerialization.jsonObject(with: data)

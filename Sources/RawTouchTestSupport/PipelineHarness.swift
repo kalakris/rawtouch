@@ -83,6 +83,7 @@ public final class PipelineHarness {
     ///   - endpoints: the admitted endpoints; nil installs `capabilities`
     ///     as the single default endpoint under `deviceKey`.
     ///   - now: the host clock; nil reads the harness's own `now`.
+    ///   - gesturePoster: where zoom, rotate, smart zoom and page swipes go.
     public init(
         configuration: RawTouchConfiguration = .init(),
         resampling: Bool? = nil,
@@ -92,7 +93,8 @@ public final class PipelineHarness {
         capabilities: RawTouchCapabilities = .go60(),
         deviceKey: String? = nil,
         now: (() -> TimeInterval)? = nil,
-        pointsPerMM: @escaping () -> Double = { testPointsPerMM }
+        pointsPerMM: @escaping () -> Double = { testPointsPerMM },
+        gesturePoster: RawTouchGesturePosting? = nil
     ) {
         var configuration = configuration
         configuration.acceleration.enabled = false
@@ -103,6 +105,7 @@ public final class PipelineHarness {
         pipeline = TouchScrollPipeline(
             configuration: configuration,
             poster: captured.makePoster(),
+            gesturePoster: gesturePoster,
             scheduler: scheduler,
             displayTicker: paced ? ticker : nil,
             now: now ?? { recorder.now },

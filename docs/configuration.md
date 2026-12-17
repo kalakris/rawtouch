@@ -147,6 +147,7 @@ only when the master, keyboard, and pad switches all allow it.
 | `devices.<key>.pads.<id>.axis` | firmware orientation | Raw sensor axis driving vertical scrolling: `"x"` or `"y"`. The other drives horizontal. |
 | `devices.<key>.pads.<id>.invert` | firmware orientation | Override the vertical baseline inversion with `true` or `false`. |
 | `devices.<key>.pads.<id>.invertHorizontal` | firmware orientation | Override the horizontal baseline inversion with `true` or `false`. |
+| `devices.<key>.pads.<id>.gestures` | scroll only | Which multi-finger gestures the pad makes; see [Gestures](#gestures). |
 
 Turning a pad control back to its default in Settings (**Custom gain**
 off, **Automatic**, **Both**, or an empty name) removes its key from the
@@ -169,6 +170,29 @@ apply. To see what a keyboard reports over USB:
 ```sh
 ioreg -r -c IOHIDDevice -l | grep SerialNumber
 ```
+
+## Gestures
+
+A pad whose firmware reports several fingers (protocol 5) can make more
+than scroll. Each gesture is switched per pad under
+`devices.<key>.pads.<id>.gestures`; there is no global setting and no
+Settings control yet. A gesture that is off is never considered, so a pad
+with only scroll on behaves exactly like a single-finger pad.
+
+```json
+"pads": { "0": { "gestures": { "zoom": true, "rotate": true, "swipeBetweenPages": 3 } } }
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `scroll` | `true` | One finger (on a pad whose one-finger touches are in gesture context) or two: scroll. |
+| `zoom` | `false` | Two fingers pinching or spreading: zoom. |
+| `rotate` | `false` | Two fingers turning: rotate. |
+| `smartZoom` | `false` | Two-finger double tap: smart zoom. A pad's own two-finger tap then waits out the double-tap window before it is confirmed. |
+| `swipeBetweenPages` | off | `3` or `4`: a swipe with that many fingers goes back or forward a page. `false` or any other number is off. |
+
+Only touches in gesture context reach RawTouch: which finger counts are,
+and what the keyboard does with the others, is the keymap's choice.
 
 ## Axes and direction
 
