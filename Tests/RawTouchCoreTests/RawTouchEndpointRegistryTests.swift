@@ -60,6 +60,28 @@ final class RawTouchEndpointRegistryTests: XCTestCase {
         XCTAssertEqual(registry.statusEndpoints().map(\.lease), [.pending])
     }
 
+    /// A refused acquire (protocol-5 firmware refuses a lease while a
+    /// Bluetooth link's MTU is too small for its scan report) leaves the
+    /// lease requested, so the renewal timer, which re-acquires every
+    /// requested lease, asks again; the endpoint reads failed meanwhile,
+    /// not pending, and the next acquire that lands holds the lease.
+    func testARefusedAcquireStaysRequestedAndALaterOneLands() {
+        var registry = RawTouchEndpointRegistry()
+        let id = registry.allocateID()
+        registry.admit(entry(id))
+        for _ in 0..<3 {
+            let refused = try! XCTUnwrap(registry.beginAcquire(id))
+            registry.completeAcquire(id, generation: refused, landed: false)
+            XCTAssertEqual(registry.requestedLeases, [id], "still requested: the renewal asks again")
+            XCTAssertEqual(registry.statusEndpoints().map(\.lease), [.failed])
+        }
+        let renewal = try! XCTUnwrap(registry.beginAcquire(id))
+        XCTAssertEqual(registry.statusEndpoints().map(\.lease), [.failed], "a renewal in flight reads failed")
+        registry.completeAcquire(id, generation: renewal, landed: true)
+        XCTAssertTrue(registry.anyLeaseHeld)
+        XCTAssertEqual(registry.statusEndpoints().map(\.lease), [.held])
+    }
+
     func testAStaleGenerationOnALiveEndpointIsIgnored() {
         var registry = RawTouchEndpointRegistry()
         let id = registry.allocateID()

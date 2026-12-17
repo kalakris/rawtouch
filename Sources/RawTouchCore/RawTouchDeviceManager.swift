@@ -875,9 +875,13 @@ public final class RawTouchDeviceManager {
         }
         let device = open.device
         let label = RawTouchReportTransfers.label(entry)
+        // A refusal is retried at every renewal; only the first of a run is
+        // worth more than a debug line.
+        let repeatedFailure = entry.lease.phase == .failed
 
         open.reportQueue.async { [weak self] in
-            let held = RawTouchReportTransfers.writeLease(acquire: true, to: device, label: label)
+            let held = RawTouchReportTransfers.writeLease(
+                acquire: true, to: device, label: label, repeatedFailure: repeatedFailure)
             DispatchQueue.main.async { [weak self] in
                 // Ignored when the endpoint has gone away or a release (or
                 // a newer acquire) overtook this write meanwhile.

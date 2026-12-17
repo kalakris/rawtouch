@@ -59,17 +59,29 @@ enum RawTouchReportTransfers {
 
     /// The blocking acquire/renew or release write. Runs on an endpoint's
     /// report queue.
-    static func writeLease(acquire: Bool, to device: IOHIDDevice, label: String) -> Bool {
+    ///
+    /// A refused acquire is ordinary, not an error: protocol-5 firmware
+    /// refuses a lease while a Bluetooth link's MTU cannot yet carry its
+    /// scan report, and the same acquire lands once the MTU exchange is
+    /// done. The renewal timer simply asks again, so a refusal is logged at
+    /// info level when an endpoint starts failing and at debug level while
+    /// it keeps failing (`repeatedFailure`). A failed release stays an
+    /// error.
+    static func writeLease(
+        acquire: Bool, to device: IOHIDDevice, label: String, repeatedFailure: Bool = false
+    ) -> Bool {
         let result = writeFeatureCommand(RawTouchLease.leasePayload(acquire: acquire), to: device)
 
         guard result == kIOReturnSuccess else {
+            let level: OSLogType = acquire ? (repeatedFailure ? .debug : .info) : .error
             os_log(
-                "Lease %{public}@ failed on %{public}@ (0x%{public}x); other endpoints are unaffected",
+                "Lease %{public}@ failed on %{public}@ (0x%{public}x); other endpoints are unaffected%{public}@",
                 log: RawTouchLog.lease,
-                type: .error,
+                type: level,
                 acquire ? "acquire/renew" : "release",
                 label,
-                result
+                result,
+                acquire ? ", retried at the next renewal" : ""
             )
             return false
         }
