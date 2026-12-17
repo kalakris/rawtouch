@@ -40,59 +40,32 @@ public enum CaptureReplay {
     public static let displayPeriod = 1.0 / 120.0
     public static let displayPhase = 0.003
     /// Host time of the capture's first row.
-    static let startTime: TimeInterval = 10
+    static let startTime: TimeInterval = CaptureRows.startTime
 
-    /// Every row of a capture as the wire frame it was, timestamped with its
-    /// arrival relative to the first row (plus `startTime`).
-    public static func loadFrames(path: String) throws -> [RawTouchFrame] {
-        let text: String
-        do {
-            text = try String(contentsOfFile: path, encoding: .utf8)
-        } catch {
-            throw CaptureTrace.LoadError(description: "\(path): \(error.localizedDescription)")
+    /// A capture's rows as the scans they were: consecutive rows of one
+    /// pad that share a sequence number and device timestamp are one scan,
+    /// a row with flags bit 0 clear is its contact's release (the contact
+    /// is not down in that scan), and a scan whose rows are all releases is
+    /// the touch's end. A single-contact capture has one row per scan.
+    /// Each scan arrives at its first row's host time, relative to the
+    /// file's first row (plus `startTime`); its flags are its first row's.
+    public static func loadScans(path: String) throws -> [RawTouchScan] {
+        try CaptureRows.load(path: path).map { group in
+            let first = group[0]
+            let flags = first.flags
+            return RawTouchScan(
+                padID: first.pad,
+                contacts: group.filter { $0.flags & RawTouchFrame.Flag.touched != 0 }.map {
+                    RawTouchContact(id: $0.contact, x: $0.x, y: $0.y, strength: $0.z)
+                },
+                scrollMode: flags & RawTouchFrame.Flag.scrollMode != 0,
+                leaseHeld: flags & RawTouchFrame.Flag.leaseHeld != 0,
+                splitLink: first.splitLink,
+                seq: first.seq,
+                deviceTimestampTicks: first.ticks,
+                timestamp: first.arrival
+            )
         }
-        var lines = text.split(whereSeparator: \.isNewline).map(String.init)
-        guard !lines.isEmpty else {
-            throw CaptureTrace.LoadError(description: "\(path): empty")
-        }
-        let header = lines.removeFirst().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        func column(_ name: String) throws -> Int {
-            guard let index = header.firstIndex(of: name) else {
-                throw CaptureTrace.LoadError(description: "\(path): no `\(name)` column")
-            }
-            return index
-        }
-        let columns = try ["host_ns", "pad", "contact", "x", "y", "z", "flags", "seq", "ts_ticks"].map(column)
-        var frames: [RawTouchFrame] = []
-        var firstHostNS: Int64?
-        for line in lines where !line.hasPrefix("#") {
-            let fields = line.split(separator: ",", omittingEmptySubsequences: false)
-            guard fields.count > columns.max()! else {
-                continue
-            }
-            let values = columns.map { Int64(fields[$0].trimmingCharacters(in: .whitespaces)) }
-            guard values.allSatisfy({ $0 != nil }) else {
-                continue
-            }
-            let v = values.map { $0! }
-            let hostNS = v[0]
-            let first = firstHostNS ?? hostNS
-            firstHostNS = first
-            let flags = UInt8(truncatingIfNeeded: v[6])
-            let bytes: [UInt8] = [
-                UInt8(truncatingIfNeeded: v[1]), UInt8(truncatingIfNeeded: v[2]),
-                UInt8(truncatingIfNeeded: v[3]), UInt8(truncatingIfNeeded: v[3] >> 8),
-                UInt8(truncatingIfNeeded: v[4]), UInt8(truncatingIfNeeded: v[4] >> 8),
-                UInt8(truncatingIfNeeded: v[5]), flags, UInt8(truncatingIfNeeded: v[7]),
-                UInt8(truncatingIfNeeded: v[8]), UInt8(truncatingIfNeeded: v[8] >> 8),
-            ]
-            let arrival = startTime + TimeInterval(hostNS - first) / 1e9
-            guard let frame = RawTouchFrame(reportBytes: bytes, timestamp: arrival) else {
-                continue
-            }
-            frames.append(frame)
-        }
-        return frames
     }
 
     /// The keyboard the captures came from: a Go60 with both pads, the host
@@ -110,15 +83,15 @@ public enum CaptureReplay {
             ))!
     }
 
-    /// Replays `frames` (from `loadFrames`) through a pipeline with the
+    /// Replays `scans` (from `loadScans`) through a pipeline with the
     /// shipped default configuration — acceleration on, the latency
     /// measured — and returns one line per thing it did.
     public static func run(
-        frames: [RawTouchFrame],
+        scans: [RawTouchScan],
         pacing: Pacing,
         configuration: RawTouchConfiguration = .init(),
         capabilities: RawTouchCapabilities = CaptureReplay.capabilities,
-        feed: ((TouchScrollPipeline, RawTouchFrame) -> Void)? = nil
+        feed: ((TouchScrollPipeline, RawTouchScan) -> Void)? = nil
     ) -> [String] {
         let clock = SimulatedTimerScheduler()
         let ticker = ManualDisplayTicker()
@@ -148,16 +121,16 @@ public enum CaptureReplay {
         pipeline.onGestureSummary = { record("summary \($0)") }
         pipeline.onActivityChange = { record("activity \($0)") }
 
-        let feed = feed ?? { $0.handle(wireFrame: $1) }
+        let feed = feed ?? { $0.handle(wireScan: $1) }
         var index = 0
         var lastTick = -Double.infinity
         // Generous: the longest coast decays in well under this.
-        let end = (frames.last?.timestamp ?? 0) + 30
+        let end = (scans.last?.timestamp ?? 0) + 30
         while true {
-            let nextFrame = index < frames.count ? frames[index].timestamp : nil
+            let nextFrame = index < scans.count ? scans[index].timestamp : nil
             let nextTimer = clock.nextDue
             let nextTick: TimeInterval? = ticker.isTicking ? nextGridTime(after: max(clock.now, lastTick)) : nil
-            // Ties: the frame first, then a timer, then the vsync.
+            // Ties: the scan first, then a timer, then the vsync.
             let candidates: [(time: TimeInterval, kind: Int)] = [
                 nextFrame.map { ($0, 0) }, nextTimer.map { ($0, 1) }, nextTick.map { ($0, 2) },
             ].compactMap { $0 }
@@ -167,7 +140,7 @@ public enum CaptureReplay {
             clock.now = max(clock.now, next.time)
             switch next.kind {
             case 0:
-                feed(pipeline, frames[index])
+                feed(pipeline, scans[index])
                 index += 1
             case 1:
                 clock.fireNext()

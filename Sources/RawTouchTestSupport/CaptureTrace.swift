@@ -2,6 +2,7 @@
 // Copyright (c) 2026 RawTouch contributors
 
 import Foundation
+import RawTouchCore
 
 /// A recorded delivery trace: one pad's frames from a `raw-touch-monitor`
 /// capture (`bench/captures/`), cut into contiguous touched runs, each
@@ -101,33 +102,11 @@ public struct CaptureTrace {
 
     /// Loads one pad's runs from a monitor CSV (columns `host_ns, dev, pad,
     /// contact, x, y, z, flags, seq, ts_ticks`). Runs shorter than
-    /// `minimumRun` frames are dropped.
+    /// `minimumRun` frames are dropped. The rows of one scan (`CaptureRows`)
+    /// are one frame here, at their contacts' mean position and strength:
+    /// what the bench takes from a trace is its delivery, which is per scan.
     public static func load(path: String, pad: Int, minimumRun: Int = 10) throws -> CaptureTrace {
-        let text: String
-        do {
-            text = try String(contentsOfFile: path, encoding: .utf8)
-        } catch {
-            throw LoadError(description: "\(path): \(error.localizedDescription)")
-        }
-        var lines = text.split(whereSeparator: \.isNewline).map(String.init)
-        guard !lines.isEmpty else {
-            throw LoadError(description: "\(path): empty")
-        }
-        let header = lines.removeFirst().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        func column(_ name: String) throws -> Int {
-            guard let index = header.firstIndex(of: name) else {
-                throw LoadError(description: "\(path): no `\(name)` column (header: \(header.joined(separator: ",")))")
-            }
-            return index
-        }
-        let hostColumn = try column("host_ns")
-        let padColumn = try column("pad")
-        let flagsColumn = try column("flags")
-        let seqColumn = try column("seq")
-        let ticksColumn = try column("ts_ticks")
-        let xColumn = try column("x")
-        let yColumn = try column("y")
-        let zColumn = try column("z")
+        let scans = try CaptureRows.load(path: path).filter { Int($0[0].pad) == pad }
 
         // Absolute (unwrapped) device time and arrival per frame of the run
         // being assembled.
@@ -158,19 +137,19 @@ public struct CaptureTrace {
                     }))
         }
 
-        for line in lines where !line.hasPrefix("#") {
-            let fields = line.split(separator: ",", omittingEmptySubsequences: false)
-            guard fields.count > max(hostColumn, padColumn, flagsColumn, seqColumn, ticksColumn),
-                let rowPad = Int(fields[padColumn]), rowPad == pad,
-                let hostNS = Int64(fields[hostColumn]),
-                let flags = Int(fields[flagsColumn]),
-                let seq = Int(fields[seqColumn]),
-                let ticks = Int(fields[ticksColumn]),
-                fields.count > max(xColumn, yColumn, zColumn),
-                let rowX = Int(fields[xColumn]), let rowY = Int(fields[yColumn]), let rowZ = Int(fields[zColumn])
-            else {
-                continue
+        for scan in scans {
+            let first = scan[0]
+            let down = scan.filter { $0.flags & RawTouchFrame.Flag.touched != 0 }
+            let hostNS = first.hostNS
+            let seq = Int(first.seq)
+            let ticks = Int(first.ticks)
+            func mean(_ value: (CaptureRows.Row) -> Int) -> Int {
+                down.isEmpty
+                    ? value(first) : Int((Double(down.map(value).reduce(0, +)) / Double(down.count)).rounded())
             }
+            let rowX = mean(\.x)
+            let rowY = mean(\.y)
+            let rowZ = mean(\.z)
             let arrival = TimeInterval(hostNS) / 1e9
             if let lastTicks {
                 unwrapped += (ticks - lastTicks) & 0xFFFF
@@ -179,7 +158,7 @@ public struct CaptureTrace {
             }
             lastTicks = ticks
             let deviceTime = TimeInterval(unwrapped) * tickDuration
-            let touched = flags & 1 != 0
+            let touched = !down.isEmpty
 
             let continues =
                 touched && previousTouched
@@ -208,5 +187,95 @@ public struct CaptureTrace {
             runs: runs,
             latenesses: runs.flatMap { $0.frames.map(\.lateness) }.sorted()
         )
+    }
+}
+
+/// The rows of a monitor CSV, grouped into scans: consecutive rows of one
+/// pad sharing a sequence number and device timestamp. A single-contact
+/// capture has one row per scan; a multi-contact one has a row per contact,
+/// a row with flags bit 0 clear being that contact's release.
+public enum CaptureRows {
+    public struct Row {
+        public let hostNS: Int64
+        /// Host arrival relative to the file's first row, plus `startTime`.
+        public let arrival: TimeInterval
+        public let pad: UInt8
+        public let contact: UInt8
+        public let x: Int
+        public let y: Int
+        public let z: Int
+        public let flags: UInt8
+        public let seq: UInt8
+        public let ticks: UInt16
+
+        public var splitLink: RawTouchSplitLink? {
+            guard flags & RawTouchFrame.Flag.relayed != 0 else {
+                return nil
+            }
+            return flags & RawTouchFrame.Flag.relayWireless != 0 ? .wireless : .wired
+        }
+    }
+
+    /// The host time of a file's first row.
+    public static let startTime: TimeInterval = 10
+
+    /// Every row that parses, grouped into scans, in file order. Lines
+    /// starting with `#` are comments; a row missing a field is skipped. The
+    /// `contact` column is optional (0 when absent).
+    public static func load(path: String) throws -> [[Row]] {
+        let text: String
+        do {
+            text = try String(contentsOfFile: path, encoding: .utf8)
+        } catch {
+            throw CaptureTrace.LoadError(description: "\(path): \(error.localizedDescription)")
+        }
+        var lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        guard !lines.isEmpty else {
+            throw CaptureTrace.LoadError(description: "\(path): empty")
+        }
+        let header = lines.removeFirst().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        func column(_ name: String) throws -> Int {
+            guard let index = header.firstIndex(of: name) else {
+                throw CaptureTrace.LoadError(
+                    description: "\(path): no `\(name)` column (header: \(header.joined(separator: ",")))")
+            }
+            return index
+        }
+        let columns = try ["host_ns", "pad", "x", "y", "z", "flags", "seq", "ts_ticks"].map(column)
+        let contactColumn = header.firstIndex(of: "contact")
+        var groups: [[Row]] = []
+        var firstHostNS: Int64?
+        for line in lines where !line.hasPrefix("#") {
+            let fields = line.split(separator: ",", omittingEmptySubsequences: false)
+            guard fields.count > max(columns.max()!, contactColumn ?? 0) else {
+                continue
+            }
+            let values = columns.map { Int64(fields[$0].trimmingCharacters(in: .whitespaces)) }
+            let contact = contactColumn.map { Int64(fields[$0].trimmingCharacters(in: .whitespaces)) } ?? 0
+            guard values.allSatisfy({ $0 != nil }), let contact else {
+                continue
+            }
+            let v = values.map { $0! }
+            let first = firstHostNS ?? v[0]
+            firstHostNS = first
+            let row = Row(
+                hostNS: v[0],
+                arrival: startTime + TimeInterval(v[0] - first) / 1e9,
+                pad: UInt8(truncatingIfNeeded: v[1]),
+                contact: UInt8(truncatingIfNeeded: contact),
+                x: Int(v[2]), y: Int(v[3]), z: Int(v[4]),
+                flags: UInt8(truncatingIfNeeded: v[5]),
+                seq: UInt8(truncatingIfNeeded: v[6]),
+                ticks: UInt16(truncatingIfNeeded: v[7])
+            )
+            if let previous = groups.last?.first, previous.pad == row.pad, previous.seq == row.seq,
+                previous.ticks == row.ticks
+            {
+                groups[groups.count - 1].append(row)
+            } else {
+                groups.append([row])
+            }
+        }
+        return groups
     }
 }

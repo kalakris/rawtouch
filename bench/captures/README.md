@@ -18,7 +18,15 @@ names the keyboard's device identifier on stderr, not in the CSV.
 `host_ns` is the host arrival (system uptime, ns), `ts_ticks` the 16-bit
 device timestamp (100 µs units, wraps at 6.5536 s), `flags` the input
 report's flag byte (bit 0 *touched*, bit 1 *scroll mode*, bit 2 *lease
-held*), `seq` the 8-bit frame counter. Pad 0 is the keyboard's local
+held*), `seq` the 8-bit frame counter.
+
+A pad that reports several fingers writes one row per finger per scan:
+rows of one pad that follow each other with the same `seq` and
+`ts_ticks` are one scan, `contact` is the finger's id, and a row with
+bit 0 clear is that finger's release (it is not down in that scan). A
+single-contact capture has one row per scan, so it reads the same either
+way. `synthetic/two-finger-lift.csv` is a small hand-written example the
+tests load. Pad 0 is the keyboard's local
 (right) pad; pad 1 is relayed from the other half over the split link.
 
 | File | Host link | Split link | Note |

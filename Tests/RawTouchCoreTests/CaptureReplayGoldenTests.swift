@@ -79,9 +79,9 @@ final class CaptureReplayGoldenTests: XCTestCase {
         XCTAssertFalse(files.isEmpty)
         let dump = ProcessInfo.processInfo.environment["RAWTOUCH_DUMP_REPLAYS"]
         for url in files {
-            let frames = try CaptureReplay.loadFrames(path: url.path)
+            let scans = try CaptureReplay.loadScans(path: url.path)
             for pacing in CaptureReplay.Pacing.allCases {
-                let log = CaptureReplay.run(frames: frames, pacing: pacing)
+                let log = CaptureReplay.run(scans: scans, pacing: pacing)
                 let name = url.deletingPathExtension().lastPathComponent + ".\(pacing.rawValue)"
                 if let dump {
                     try (log.joined(separator: "\n") + "\n").write(
@@ -174,9 +174,9 @@ final class CaptureReplayGoldenTests: XCTestCase {
     }
 
     func testScenarioReplaysMatchTheirGoldens() throws {
-        let frames = Self.scenarioFrames()
+        let scans = Self.scenarioFrames().map(RawTouchScan.init(frame:))
         for pacing in CaptureReplay.Pacing.allCases {
-            let log = CaptureReplay.run(frames: frames, pacing: pacing)
+            let log = CaptureReplay.run(scans: scans, pacing: pacing)
             XCTAssertTrue(log.contains { $0.contains("tapConfirm") }, "the scenarios confirm a tap")
             let (golden, segments) = Self.segmentLines(log)
             if let dump = ProcessInfo.processInfo.environment["RAWTOUCH_DUMP_REPLAYS"] {
@@ -193,21 +193,21 @@ final class CaptureReplayGoldenTests: XCTestCase {
     /// The replay itself is deterministic: two runs, the same lines.
     func testReplayIsDeterministic() throws {
         let url = try XCTUnwrap(Self.captureFiles().first)
-        let frames = try CaptureReplay.loadFrames(path: url.path)
+        let scans = try CaptureReplay.loadScans(path: url.path)
         XCTAssertEqual(
-            CaptureReplay.run(frames: frames, pacing: .paced),
-            CaptureReplay.run(frames: frames, pacing: .paced))
+            CaptureReplay.run(scans: scans, pacing: .paced),
+            CaptureReplay.run(scans: scans, pacing: .paced))
     }
 
     /// The gate can fail: one row's position moved by one count changes the
     /// output.
     func testAPerturbedRowChangesTheOutput() throws {
         let url = Self.captures.appendingPathComponent("usb-host_wired-split.csv")
-        var frames = try CaptureReplay.loadFrames(path: url.path)
-        let original = CaptureReplay.run(frames: frames, pacing: .paced)
-        let index = try XCTUnwrap(frames.indices.first { frames[$0].touched && frames[$0].scrollMode && $0 > 200 })
-        frames[index].x += 1
-        XCTAssertNotEqual(CaptureReplay.run(frames: frames, pacing: .paced), original)
+        var scans = try CaptureReplay.loadScans(path: url.path)
+        let original = CaptureReplay.run(scans: scans, pacing: .paced)
+        let index = try XCTUnwrap(scans.indices.first { scans[$0].touched && scans[$0].scrollMode && $0 > 200 })
+        scans[index].contacts[0].x += 1
+        XCTAssertNotEqual(CaptureReplay.run(scans: scans, pacing: .paced), original)
     }
 
     /// `CaptureTrace`, which the offline bench's replays and the latency
