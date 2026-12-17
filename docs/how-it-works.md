@@ -45,7 +45,9 @@ each phase becomes at most one gesture, decided once:
   that finger count (`gestures`, see
   [configuration](configuration.md#gestures)) measures its own quantity
   in millimetres on the pad: the fingers' mean movement for scroll and
-  swipes, the change in their spread or their turn for a transform. The
+  swipes, and for a transform how far they moved relative to each other:
+  the change in their separation, or their turn as arc length at that
+  separation. The
   largest commits once it passes a commit distance, and the phase stays
   that gesture. A finger count with nothing switched on of its own
   behaves as the nearest lower count that has something, as the firmware

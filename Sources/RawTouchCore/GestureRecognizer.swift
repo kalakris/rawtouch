@@ -40,15 +40,16 @@ public enum RawTouchGestureTuning {
     /// finger landing to the last lifting...
     public static let tapMaximumDuration: TimeInterval = 0.180
     /// ...and no finger further than this from where it landed.
-    public static let tapMaximumTravelMM = 0.8
-    /// Two two-finger taps this close (release to release) are a double
-    /// tap. Shorter than the firmware's 250 ms tap park, because a pad's
-    /// own two-finger tap confirm waits this long when smart zoom is on.
+    /// Recorded two-finger taps on a TPS43 travel up to about 1.0 mm.
+    public static let tapMaximumTravelMM = 1.5
+    /// A two-finger tap followed by the next touch landing on the same pad
+    /// within this long (release to landing) may be a double tap; the first
+    /// tap's confirm is held this long when smart zoom is on. Recorded
+    /// double taps land their second tap 94–119 ms after the first lifts.
     public static let doubleTapWindow: TimeInterval = 0.200
-    /// Magnification per millimetre of spread (change in the fingers' mean
-    /// distance from their centre). A full pinch on an Apple trackpad sums
-    /// to about -1.1.
-    public static let magnificationPerMM = 0.06
+    /// Magnification per millimetre of change in the fingers' separation.
+    /// A full pinch on an Apple trackpad sums to about -1.1.
+    public static let magnificationPerMM = 0.03
 }
 
 /// A swipe's direction: the way the fingers moved, on the pad as mounted
@@ -63,9 +64,9 @@ public enum RawTouchSwipeDirection: Equatable {
 /// A transform phase so far, summed since it committed: what the
 /// transform stepper turns into zoom and rotate steps.
 public struct RawTouchTransformSample: Equatable {
-    /// Change in the fingers' mean distance from their centre, mm.
+    /// Change in the fingers' separation, mm.
     public var spreadMM: Double
-    /// Their turn about the centre as arc length at the mean distance, mm,
+    /// Their turn about the centre as arc length at their separation, mm,
     /// counterclockwise positive.
     public var twistMM: Double
     /// Their turn about the centre, degrees, counterclockwise positive.
@@ -387,8 +388,9 @@ struct GestureRecognizer {
 
     /// Adds this scan's movement of the fingers present in it and the
     /// previous scan: their mean movement to `translate`; with two or more,
-    /// the change in their mean distance from their centre to the spread,
-    /// and their mean turn about it to the twist and rotation.
+    /// the change in their separation to the spread, and their mean turn
+    /// about their centre to the twist (as arc length at that separation)
+    /// and rotation.
     private mutating func accumulate(_ scan: RawTouchScan, settings: Settings) {
         let pairs = scan.contacts.compactMap { contact in previous[contact.id].map { (now: contact, before: $0) } }
         guard !pairs.isEmpty else {
@@ -424,8 +426,12 @@ struct GestureRecognizer {
         // Raw y grows away from the pad's top edge, so a positive raw turn
         // is clockwise as seen; each mirror in the mounting reverses it.
         let counterclockwise = settings.mirrored ? turn : -turn
-        spreadMM += (distanceNow - distanceBefore) / settings.countsPerMM
-        twistMM += counterclockwise * distanceNow / settings.countsPerMM
+        // Measured on how far the fingers moved relative to each other:
+        // their separation (twice the mean distance from the centre) rather
+        // than the radius, so a pinch with one finger still is as large as
+        // the other finger's movement and does not tie with scroll.
+        spreadMM += 2 * (distanceNow - distanceBefore) / settings.countsPerMM
+        twistMM += counterclockwise * 2 * distanceNow / settings.countsPerMM
         rotationDegrees += counterclockwise * 180 / .pi
     }
 

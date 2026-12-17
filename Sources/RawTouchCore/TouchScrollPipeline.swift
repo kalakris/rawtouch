@@ -568,11 +568,9 @@ public final class TouchScrollPipeline {
             state.staleDeadline.disarm()
             sourceStates[source] = nil
         }
-        for source in heldTapConfirms.keys where padConfig(for: source) == nil {
-            heldTapConfirms.removeValue(forKey: source)?.invalidate()
-        }
-        for source in lastTwoFingerTap.keys where padConfig(for: source) == nil {
-            lastTwoFingerTap[source] = nil
+        for source in heldTwoFingerTaps.keys where padConfig(for: source) == nil {
+            heldTwoFingerTaps.removeValue(forKey: source)?.confirm?.invalidate()
+            secondTapCandidates.remove(source)
         }
 
         // Keep an in-flight gesture consistent with the new settings (gain,
@@ -931,6 +929,7 @@ public final class TouchScrollPipeline {
     private func noteScan(_ wireScan: RawTouchScan) -> RawTouchScan {
         let source = wireScan.source
         var state = sourceStates[source] ?? SourceStreamState()
+        let landing = wireScan.touched && state.touch == nil
         // Before the engine sees this scan, so `wantsMomentumTicks` still
         // says whether a coast was running when the finger landed.
         let (scan, endedTouch) = state.take(wireScan, from: source, coastRunning: engine.wantsMomentumTicks)
@@ -939,28 +938,57 @@ public final class TouchScrollPipeline {
         }
         sourceStates[source] = state
 
+        if landing {
+            touchLanded(scan)
+        }
         if let endedTouch {
             touchEnded(endedTouch, by: scan)
         }
         return scan
     }
 
-    /// The release time of each source's last two-finger tap, while a
-    /// second one could still make it a double tap.
-    private var lastTwoFingerTap: [RawTouchSourceID: TimeInterval] = [:]
-    /// Tap confirms held back for the double-tap window.
-    private var heldTapConfirms: [RawTouchSourceID: ScheduledTimer] = [:]
+    /// A two-finger tap on a pad with smart zoom on, waiting to see whether
+    /// the next touch lands within `RawTouchGestureTuning.doubleTapWindow`:
+    /// when it lifted, and its tap confirm, held back meanwhile.
+    private struct HeldTwoFingerTap {
+        var release: TimeInterval
+        var confirm: ScheduledTimer?
+    }
+
+    private var heldTwoFingerTaps: [RawTouchSourceID: HeldTwoFingerTap] = [:]
+    /// Sources whose touch in progress landed inside a held tap's window:
+    /// if it too ends as a two-finger tap, the pair is a smart zoom.
+    private var secondTapCandidates: Set<RawTouchSourceID> = []
+
+    /// A touch landed. A held two-finger tap on its source is decided now,
+    /// as the firmware decides its parked tap: any landing ends the hold
+    /// and its confirm (the firmware drops a parked tap when a new touch
+    /// lands, so a confirm after this would find nothing), and a landing
+    /// within the window makes this touch a possible second tap.
+    private func touchLanded(_ scan: RawTouchScan) {
+        let source = scan.source
+        secondTapCandidates.remove(source)
+        guard let held = heldTwoFingerTaps.removeValue(forKey: source) else {
+            return
+        }
+        held.confirm?.invalidate()
+        if scan.timestamp - held.release <= RawTouchGestureTuning.doubleTapWindow {
+            secondTapCandidates.insert(source)
+        }
+    }
 
     /// A touch ended with a real release: the taps. A pad's own tap is
-    /// confirmed (`shouldConfirmTap`); a two-finger tap on a pad with smart
-    /// zoom on is first held for `RawTouchGestureTuning.doubleTapWindow`,
-    /// because a second one inside it makes the pair a smart zoom (posted
-    /// by the host) instead of two taps — the conflict a real trackpad
-    /// has between a two-finger click and smart zoom.
+    /// confirmed (`shouldConfirmTap`). On a pad with smart zoom on, a
+    /// two-finger tap is first held for the double-tap window
+    /// (`touchLanded` ends the hold), and one that landed inside a held
+    /// tap's window is the second tap of a smart zoom, posted by the host
+    /// with no confirm — the conflict a real trackpad has between a
+    /// two-finger click and smart zoom.
     private func touchEnded(_ touch: TouchRecord, by release: RawTouchScan) {
         let source = release.source
         let confirm = shouldConfirmTap(touch, endedBy: release)
         let settings = endpoints[source.endpoint]?.gestureSettings[source.padID] ?? .init()
+        let secondTap = secondTapCandidates.remove(source) != nil
         let twoFingerTap =
             touch.peakFingers == 2 && touch.scrollContext
             && release.timestamp - touch.downTimestamp <= RawTouchGestureTuning.tapMaximumDuration
@@ -971,25 +999,24 @@ public final class TouchScrollPipeline {
             }
             return
         }
-        if let last = lastTwoFingerTap[source], release.timestamp - last <= RawTouchGestureTuning.doubleTapWindow {
-            lastTwoFingerTap[source] = nil
-            heldTapConfirms.removeValue(forKey: source)?.invalidate()
+        if secondTap {
             if activeSource == nil || activeSource == source {
                 gesturePoster?.postSmartZoom()
             }
             return
         }
-        lastTwoFingerTap[source] = release.timestamp
+        var held = HeldTwoFingerTap(release: release.timestamp)
         if confirm {
-            heldTapConfirms[source] = scheduler.scheduleTimer(
+            held.confirm = scheduler.scheduleTimer(
                 interval: RawTouchGestureTuning.doubleTapWindow, repeats: false
             ) { [weak self] in
-                guard let self, heldTapConfirms.removeValue(forKey: source) != nil else {
+                guard let self, heldTwoFingerTaps.removeValue(forKey: source) != nil else {
                     return
                 }
                 onTapConfirm?(source)
             }
         }
+        heldTwoFingerTaps[source] = held
     }
 
     /// Single-gesture arbitration (`activeSource`): whether `frame`'s source
@@ -1222,8 +1249,8 @@ public final class TouchScrollPipeline {
     /// Drops one source's bookkeeping (its stale-touch timer, device clock,
     /// seq tracking).
     private func dropSourceState(_ source: RawTouchSourceID) {
-        heldTapConfirms.removeValue(forKey: source)?.invalidate()
-        lastTwoFingerTap[source] = nil
+        heldTwoFingerTaps.removeValue(forKey: source)?.confirm?.invalidate()
+        secondTapCandidates.remove(source)
         guard var state = sourceStates[source] else {
             return
         }
@@ -1243,11 +1270,11 @@ public final class TouchScrollPipeline {
             state.staleDeadline.disarm()
         }
         sourceStates.removeAll()
-        for timer in heldTapConfirms.values {
-            timer.invalidate()
+        for held in heldTwoFingerTaps.values {
+            held.confirm?.invalidate()
         }
-        heldTapConfirms.removeAll()
-        lastTwoFingerTap.removeAll()
+        heldTwoFingerTaps.removeAll()
+        secondTapCandidates.removeAll()
         activeSource = nil
     }
 

@@ -200,8 +200,8 @@ final class GestureRecognizerDecisionTests: XCTestCase {
             return XCTFail("the scroll opens at landing: \(outputs)")
         }
         XCTAssertTrue(opened.touched && opened.scrollMode)
-        // Each finger 0.5 mm outward per scan: the spread grows 0.5 mm per
-        // scan, the mean does not move.
+        // Each finger 0.5 mm outward per scan: their separation grows 1 mm
+        // per scan, the mean does not move.
         var step = 1
         var all: [GestureRecognizer.Output] = []
         repeat {
@@ -324,10 +324,10 @@ final class GestureRecognizerDecisionTests: XCTestCase {
             return last?.rotationDegrees ?? .nan
         }
         // 20° turned in all; the sample counts from the commit, which took
-        // the first 12° (2° steps, 1.5 mm of arc at 300 counts' radius).
-        XCTAssertEqual(turn(pad: .init()), -8, accuracy: 0.5)
-        XCTAssertEqual(turn(pad: .init(rotate90: true)), 8, accuracy: 0.5)
-        XCTAssertEqual(turn(pad: .init(rotate90: true, invertY: true)), -8, accuracy: 0.5)
+        // the first 6° (2° steps, 1.5 mm of arc at 600 counts' separation).
+        XCTAssertEqual(turn(pad: .init()), -14, accuracy: 0.5)
+        XCTAssertEqual(turn(pad: .init(rotate90: true)), 14, accuracy: 0.5)
+        XCTAssertEqual(turn(pad: .init(rotate90: true, invertY: true)), -14, accuracy: 0.5)
     }
 }
 
@@ -354,7 +354,8 @@ extension GestureRecognizerDecisionTests {
         }
         let first = try? XCTUnwrap(samples.first)
         XCTAssertEqual(first?.spreadMM ?? .nan, 0, accuracy: 1e-9, "counted from the new commit")
-        XCTAssertEqual(samples.dropFirst().first?.spreadMM ?? .nan, 0.5, accuracy: 0.01)
+        XCTAssertEqual(
+            samples.dropFirst().first?.spreadMM ?? .nan, 1.0, accuracy: 0.01, "the separation grows 1 mm a scan")
     }
 }
 

@@ -66,8 +66,8 @@ final class TouchScrollPipelineGestureTests: XCTestCase {
             return XCTFail("magnify began: \(poster.posted)")
         }
         XCTAssertEqual(
-            first, 0.5 * RawTouchGestureTuning.magnificationPerMM, accuracy: 1e-9,
-            "one scan's spread after the commit, not the commit's")
+            first, 1.0 * RawTouchGestureTuning.magnificationPerMM, accuracy: 1e-9,
+            "one scan's separation change (1 mm) after the commit, not the commit's")
         harness.now = 0.06 + TouchScrollPipeline.staleTouchTimeout + 0.01
         harness.scheduler.fireOneShots()
         XCTAssertEqual(poster.posted.last, .step(.magnify(0, .ended)))
@@ -109,6 +109,34 @@ final class TouchScrollPipelineGestureTests: XCTestCase {
         harness.scheduler.fireOneShots()
         XCTAssertEqual(harness.tapConfirms.map(\.padID), [0])
         XCTAssertEqual(poster.posted, [.smartZoom])
+    }
+
+    /// The window runs from the first release to the next landing: a second
+    /// tap landing 150 ms after the first lifted is a smart zoom even
+    /// though the two releases are more than the window apart.
+    func testTheDoubleTapWindowRunsFromReleaseToLanding() {
+        let (harness, poster) = harness(.init(smartZoom: true))
+        harness.pipeline.handle(wireScan: scan([(0, 1000, 700), (1, 1200, 700)], at: 0))
+        harness.pipeline.handle(wireScan: scan([], at: 0.05))
+        harness.pipeline.handle(wireScan: scan([(0, 1000, 700), (1, 1200, 700)], at: 0.20))
+        harness.pipeline.handle(wireScan: scan([(0, 1000, 700), (1, 1200, 700)], at: 0.25))
+        XCTAssertGreaterThan(0.30 - 0.05, RawTouchGestureTuning.doubleTapWindow)
+        harness.pipeline.handle(wireScan: scan([], at: 0.30))
+        XCTAssertEqual(poster.posted, [.smartZoom])
+        harness.scheduler.fireOneShots()
+        XCTAssertTrue(harness.tapConfirms.isEmpty)
+    }
+
+    /// A touch landing after the window is not a second tap: no smart zoom.
+    /// Its landing still ends the first tap's hold, as the firmware's
+    /// parked tap is dropped by any landing; it is then its own first tap.
+    func testALandingAfterTheWindowIsNoSecondTap() {
+        let (harness, poster) = harness(.init(smartZoom: true))
+        twoFingerTap(harness, at: 0)
+        twoFingerTap(harness, at: 0.02 + RawTouchGestureTuning.doubleTapWindow + 0.05)
+        XCTAssertTrue(poster.posted.isEmpty)
+        harness.scheduler.fireOneShots()
+        XCTAssertEqual(harness.tapConfirms.count, 1, "the second tap's own confirm")
     }
 
     /// Without smart zoom a two-finger tap is confirmed at once and never
