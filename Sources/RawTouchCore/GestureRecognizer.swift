@@ -174,20 +174,19 @@ struct GestureRecognizer {
     private var emittedTrack = (x: 0.0, y: 0.0)
     /// The previous scan's contacts, by id.
     private var previous: [UInt8: RawTouchContact] = [:]
+    /// Whether the previous scan belongs to this phase's measurement: false
+    /// on a phase's first scan, which is only its baseline.
+    private var previousIsBaseline = false
 
     /// The candidates for `fingers` fingers with these switches. A finger
-    /// count with none of its own behaves as the nearest lower count that
-    /// has some, as the firmware routes a count without its own chain to
-    /// the nearest lower one: three fingers on a pad with only scroll on
-    /// scroll, as they do in Standard mode.
+    /// count with none of its own falls back to scroll, if scroll is on, as
+    /// the firmware routes a count without its own chain to the nearest
+    /// lower one: three fingers with no swipe on scroll, as they do in
+    /// Standard mode. Zoom and rotate are for exactly two fingers and never
+    /// a fall-back.
     static func candidates(fingers: Int, switches: RawTouchGestureSwitches) -> [Candidate] {
-        for count in stride(from: fingers, through: 1, by: -1) {
-            let own = ownCandidates(fingers: count, switches: switches)
-            if !own.isEmpty {
-                return own
-            }
-        }
-        return []
+        let own = ownCandidates(fingers: fingers, switches: switches)
+        return own.isEmpty && switches.scroll ? [.scroll] : own
     }
 
     /// A finger count's own candidates: scroll for one (a dedicated gesture
@@ -227,9 +226,6 @@ struct GestureRecognizer {
         }
         if n > fingers {
             out += cancel(scan)
-            // A landing takes over at once: the settle time only ever
-            // holds back the fingers left behind by a lift.
-            quietUntil = nil
         }
         if n != fingers {
             fingers = n
@@ -239,7 +235,12 @@ struct GestureRecognizer {
             quietUntil = nil
             return out
         }
+        // After a lift nothing is recognized until the settle time has
+        // passed, whatever lands or lifts meanwhile (a lifting finger
+        // flickers in and out); only time clears it. A landing outside it
+        // takes over at once.
         if let quietUntil, scan.timestamp < quietUntil {
+            previousIsBaseline = false
             return out
         }
         guard scan.scrollMode else {
@@ -284,6 +285,7 @@ struct GestureRecognizer {
         twistMM = 0
         rotationDegrees = 0
         transformBase = (0, 0, 0)
+        previousIsBaseline = false
     }
 
     /// The phase commits to `candidate`.
@@ -391,7 +393,17 @@ struct GestureRecognizer {
     /// the change in their separation to the spread, and their mean turn
     /// about their centre to the twist (as arc length at that separation)
     /// and rotation.
+    ///
+    /// Movement is counted only between consecutive scans of this phase
+    /// with the same fingers down: a phase's first scan, and any scan whose
+    /// set of fingers changed, is only a baseline. (On a landing scan only
+    /// the finger already down has a previous position, so counting it
+    /// would give translation a head start spread and twist cannot have.)
     private mutating func accumulate(_ scan: RawTouchScan, settings: Settings) {
+        defer { previousIsBaseline = true }
+        guard previousIsBaseline, Set(previous.keys) == Set(scan.contacts.map(\.id)) else {
+            return
+        }
         let pairs = scan.contacts.compactMap { contact in previous[contact.id].map { (now: contact, before: $0) } }
         guard !pairs.isEmpty else {
             return

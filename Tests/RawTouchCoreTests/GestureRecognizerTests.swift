@@ -363,27 +363,51 @@ extension GestureRecognizerDecisionTests {
 /// transform starts from its commit, and a count without candidates of its
 /// own behaves as the nearest lower count that has some.
 final class GestureRecognizerFollowUpTests: XCTestCase {
-    /// After a 2→1 lift, a finger landing inside the settle time takes
-    /// over on that very scan.
-    func testALandingEndsTheSettleTime() {
+    /// After a lift nothing is recognized until the settle time has
+    /// passed, a finger landing meanwhile included; the first scan after
+    /// it opens a phase with the fingers then down, as its baseline.
+    func testTheSettleTimeMutesLandingsToo() {
         var recognizer = GestureRecognizer()
         _ = recognizer.frames(scan([(0, 1000, 500), (1, 1200, 500)], at: 0))
         _ = recognizer.frames(scan([(0, 1010, 500), (1, 1210, 500)], at: 0.01))
-        _ = recognizer.frames(scan([(0, 1020, 500)], at: 0.02))
-        XCTAssertTrue(recognizer.frames(scan([(0, 1020, 500)], at: 0.03)).isEmpty, "settling")
-        let landed = recognizer.frames(scan([(0, 1020, 500), (1, 1300, 500)], at: 0.04))
-        XCTAssertEqual(landed.map(\.x), [1160], "the two-finger phase opens at once")
-        XCTAssertEqual(recognizer.frames(scan([(0, 1030, 500), (1, 1310, 500)], at: 0.05)).map(\.x), [1170])
+        let lift = recognizer.frames(scan([(0, 1020, 500)], at: 0.02))
+        XCTAssertEqual(lift.map(\.touched), [false])
+        XCTAssertTrue(recognizer.frames(scan([(0, 1020, 500), (1, 1300, 500)], at: 0.04)).isEmpty, "landing, muted")
+        var t = 0.05
+        while t < 0.02 + RawTouchGestureTuning.settleTime - 1e-9 {
+            XCTAssertTrue(recognizer.frames(scan([(0, 1020, 500), (1, 1300, 500)], at: t)).isEmpty, "muted at \(t)")
+            t += 0.01
+        }
+        let opened = recognizer.frames(
+            scan([(0, 1030, 500), (1, 1310, 500)], at: 0.02 + RawTouchGestureTuning.settleTime))
+        XCTAssertEqual(opened.map(\.x), [1170], "opens where the fingers are")
+        XCTAssertEqual(
+            recognizer.frames(scan([(0, 1040, 500), (1, 1320, 500)], at: 0.13)).map(\.x), [1180],
+            "then moves by their mean movement")
     }
 
-    /// Candidates fall back to the nearest lower count that has some; the
-    /// commit distance stays the phase's own count's.
-    func testACountWithoutCandidatesBehavesAsTheNearestLowerOne() {
+    /// A phase's first scan is only its baseline: the movement of the
+    /// finger already down on the scan where another lands is not counted.
+    func testALandingScanIsOnlyABaseline() {
+        let zoom = GestureRecognizer.Settings(switches: RawTouchGestureSwitches(zoom: true))
+        var recognizer = GestureRecognizer()
+        _ = recognizer.take(scan([(0, 1000, 500)], at: 0), settings: zoom)
+        // Finger 0 moves 100 counts (2.6 mm) as finger 1 lands.
+        _ = recognizer.take(scan([(0, 1100, 500), (1, 1300, 500)], at: 0.01), settings: zoom)
+        XCTAssertNil(recognizer.gesture, "nothing counted on the landing scan")
+        _ = recognizer.take(scan([(0, 1101, 500), (1, 1301, 500)], at: 0.02), settings: zoom)
+        XCTAssertNil(recognizer.gesture)
+    }
+
+    /// A count with no candidates of its own falls back to scroll, never to
+    /// zoom or rotate; the commit distance stays the phase's own count's.
+    func testACountWithoutCandidatesFallsBackToScrollOnly() {
         XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init()), [.scroll])
         XCTAssertEqual(GestureRecognizer.candidates(fingers: 5, switches: .init()), [.scroll])
-        XCTAssertEqual(
-            GestureRecognizer.candidates(fingers: 3, switches: .init(scroll: false, zoom: true)), [.transform])
-        XCTAssertEqual(GestureRecognizer.candidates(fingers: 4, switches: .init(pageSwipeFingers: 3)), [.swipe])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init(scroll: false, zoom: true)), [])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init(zoom: true, rotate: true)), [.scroll])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 4, switches: .init(pageSwipeFingers: 3)), [.scroll])
+        XCTAssertEqual(GestureRecognizer.candidates(fingers: 3, switches: .init(pageSwipeFingers: 3)), [.swipe])
         XCTAssertEqual(GestureRecognizer.candidates(fingers: 2, switches: .init(pageSwipeFingers: 3)), [.scroll])
         XCTAssertEqual(
             GestureRecognizer.commitDistance(fingers: 4, candidates: [.swipe]),

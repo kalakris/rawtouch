@@ -34,10 +34,11 @@ stretch of it with the same number of fingers down is a **phase**, and
 each phase becomes at most one gesture, decided once:
 
 - **A finger lifts:** the gesture ends as a lift-off (a scroll may
-  coast), and the fingers still down are ignored for a short settle time
-  before they act as the lower count. **A finger lands:** the gesture
-  ends without momentum and the new count takes over at once, settle
-  time or not. The count
+  coast), and nothing is recognized for a short settle time, whatever
+  lands or lifts meanwhile (a lifting finger flickers in and out); the
+  first scan after it starts a phase with the fingers then down. **A
+  finger lands** outside the settle time: the gesture ends without
+  momentum and the new count takes over at once. The count
   is checked before the gesture context, so one finger of two lifting off
   a scroll is a lift-off even though the finger left behind is in
   pointer context.
@@ -49,9 +50,11 @@ each phase becomes at most one gesture, decided once:
   the change in their separation, or their turn as arc length at that
   separation. The
   largest commits once it passes a commit distance, and the phase stays
-  that gesture. A finger count with nothing switched on of its own
-  behaves as the nearest lower count that has something, as the firmware
-  routes it, so three fingers on a scroll-only pad scroll. A phase whose only candidate is scroll commits at once,
+  that gesture. Movement counts only between consecutive scans with the
+  same fingers down, so a phase's first scan is its baseline. A finger
+  count with nothing switched on of its own scrolls (if scroll is on), as
+  the firmware routes it to a lower chain; zoom and rotate are for
+  exactly two fingers. A phase whose only candidate is scroll commits at once,
   so a single-contact pad scrolls exactly as it always has.
 - **Scroll** feeds the scroll engine a synthetic one-finger track: the
   fingers' mean position when the phase opened, moved by their mean
