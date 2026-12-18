@@ -196,8 +196,8 @@ final class GestureRecognizerDecisionTests: XCTestCase {
     func testASpreadCommitsToATransformAndCancelsTheOpenScroll() {
         var recognizer = GestureRecognizer()
         var outputs = recognizer.take(scan([(0, 1000, 500), (1, 1200, 500)], at: 0), settings: zoomAndScroll)
-        guard case .scroll(let opened) = outputs.first, outputs.count == 1 else {
-            return XCTFail("the scroll opens at landing: \(outputs)")
+        guard outputs.count == 2, outputs.first == .scrollMayBegin, case .scroll(let opened) = outputs[1] else {
+            return XCTFail("the scroll opens at landing, announced as a mayBegin: \(outputs)")
         }
         XCTAssertTrue(opened.touched && opened.scrollMode)
         // Each finger 0.5 mm outward per scan: their separation grows 1 mm

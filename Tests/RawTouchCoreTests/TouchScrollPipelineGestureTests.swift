@@ -52,7 +52,10 @@ final class TouchScrollPipelineGestureTests: XCTestCase {
             $0.getIntegerValueField(CGEventField(rawValue: 132)!)
         }
         XCTAssertEqual(gesturePhases.first, Int64(CGSGesturePhase.mayBegin.rawValue))
-        XCTAssertEqual(harness.captured.scrollPhases, [.cancelled])
+        // A scroll-wheel mayBegin at landing, paired with the cancelled, as a
+        // trackpad sends them when a two-finger touch becomes a transform.
+        XCTAssertEqual(harness.captured.scrollPhases, [.mayBegin, .cancelled])
+        XCTAssertEqual(harness.captured.phases.first?.deltaY, 0)
     }
 
     /// The stream going silent mid-transform ends it like any gesture.

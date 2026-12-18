@@ -22,20 +22,41 @@ public enum RawTouchTransformStep: Equatable {
 /// step goes to whichever of the two changed more since the last (spread
 /// against twist, both in millimetres), so the two alternate and are never
 /// posted in the same instant. A half that is switched off is simply not
-/// emitted. Each stream begins the first time it is emitted, and both end
-/// together when the phase ends (`end()`). One per transform phase.
+/// emitted.
+///
+/// A stream has to earn its place: it begins only once its own quantity
+/// since the commit (the sample's spread, or twist) has reached the commit
+/// distance; the stream whose quantity caused the commit has done so
+/// already. Steps that fall to a stream before then are dropped, not saved
+/// up, so a stream starts small — and a pinch whose fingers shift a little
+/// as they lift posts no rotation at all. Each stream begins the first time
+/// it is emitted, and both end together when the phase ends (`end()`). One
+/// per transform phase.
 ///
 /// Unpaced, a step is a scan; paced, a display tick.
 struct TransformStepper {
+    /// The stream whose quantity committed the phase.
+    enum Stream: Equatable {
+        case zoom
+        case rotate
+    }
+
     let zoom: Bool
     let rotate: Bool
+    /// The commit distance the other stream has to reach, mm.
+    let commitDistanceMM: Double
     private var last = RawTouchTransformSample(spreadMM: 0, twistMM: 0, rotationDegrees: 0, timestamp: 0)
+    private var zoomEarned: Bool
+    private var rotateEarned: Bool
     private var zoomBegan = false
     private var rotateBegan = false
 
-    init(zoom: Bool, rotate: Bool) {
+    init(zoom: Bool, rotate: Bool, committedBy: Stream = .zoom, commitDistanceMM: Double = 0) {
         self.zoom = zoom
         self.rotate = rotate
+        self.commitDistanceMM = commitDistanceMM
+        zoomEarned = committedBy == .zoom
+        rotateEarned = committedBy == .rotate
     }
 
     /// The step from the previous sample (the phase's start, at first) to
@@ -45,17 +66,19 @@ struct TransformStepper {
         let twist = sample.twistMM - last.twistMM
         let degrees = sample.rotationDegrees - last.rotationDegrees
         last = sample
+        zoomEarned = zoomEarned || abs(sample.spreadMM) >= commitDistanceMM
+        rotateEarned = rotateEarned || abs(sample.twistMM) >= commitDistanceMM
         guard spread != 0 || twist != 0 else {
             return nil
         }
         if abs(spread) >= abs(twist) {
-            guard zoom else {
+            guard zoom, zoomEarned else {
                 return nil
             }
             defer { zoomBegan = true }
             return .magnify(spread * RawTouchGestureTuning.magnificationPerMM, zoomBegan ? .changed : .began)
         }
-        guard rotate else {
+        guard rotate, rotateEarned else {
             return nil
         }
         defer { rotateBegan = true }
@@ -76,19 +99,27 @@ public protocol RawTouchGesturePosting: AnyObject {
     func postNavigationSwipe(_ direction: RawTouchSwipeDirection)
 }
 
-/// Display pacing for a transform: its samples (one per scan) are read
-/// back at each display tick, `latency` behind it, interpolated between
-/// the two samples around that time and held at the newest once past it —
-/// a transform is never extrapolated. What the tick returns goes to the
-/// stepper, so zoom and rotate alternate per display frame as from a
-/// trackpad.
+/// Display pacing for a transform, in the scroll resampler's two regimes
+/// (`FrameResampler`): its samples (one per scan) are read back at each
+/// display tick, `latency` behind it — the gesture's latency, the same
+/// measured value scroll adopts — interpolated between the two samples
+/// around that time, or, past the newest, extrapolated from it with the
+/// same recency-weighted velocity fit and never further than the same
+/// horizon. So every tick of a moving transform posts a step, however the
+/// pad's scan rate beats against the display's.
+///
+/// There is no carry: an extrapolation the next sample does not bear out is
+/// given back on the next tick, and the final flush lands on the newest
+/// sample exactly, so a gesture's total zoom and rotation are the samples'
+/// own. What a tick returns goes to the stepper.
 struct TransformResampler {
     var latency: TimeInterval = 0
     private var samples: [RawTouchTransformSample] = []
     private var lastEmitted: RawTouchTransformSample?
 
-    /// How much history is kept behind the newest sample.
-    static let retention: TimeInterval = 0.100
+    /// How much history is kept behind the newest sample: the scroll
+    /// resampler's.
+    static let retention = FrameResampler.retentionWindow
 
     var isTracking: Bool {
         !samples.isEmpty
@@ -109,8 +140,18 @@ struct TransformResampler {
         guard let first = samples.first, target >= first.timestamp else {
             return nil
         }
-        var value = samples[samples.count - 1]
-        if let after = samples.firstIndex(where: { $0.timestamp > target }) {
+        let newest = samples[samples.count - 1]
+        var value = newest
+        if target > newest.timestamp {
+            let horizon = min(target - newest.timestamp, FrameResampler.nominalSamplePeriod)
+            func extrapolated(_ quantity: (RawTouchTransformSample) -> Double) -> Double {
+                let slope = WeightedVelocityFit.slope(through: samples.map { (quantity($0), $0.timestamp) }) ?? 0
+                return quantity(newest) + slope * horizon
+            }
+            value = RawTouchTransformSample(
+                spreadMM: extrapolated(\.spreadMM), twistMM: extrapolated(\.twistMM),
+                rotationDegrees: extrapolated(\.rotationDegrees), timestamp: target)
+        } else if let after = samples.firstIndex(where: { $0.timestamp > target }) {
             let a = samples[after - 1]
             let b = samples[after]
             let f = (target - a.timestamp) / (b.timestamp - a.timestamp)

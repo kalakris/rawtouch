@@ -825,15 +825,34 @@ public final class TouchScrollPipeline {
         let settings = endpoints[source.endpoint]?.gestureSettings[source.padID] ?? .init()
         let outputs = sourceStates[source]?.recognizer.take(scan, settings: settings) ?? []
         var routed = false
+        var mayBegin = false
         for output in outputs {
             switch output {
+            case .scrollMayBegin:
+                mayBegin = true
+                continue
             case .scroll(let frame):
                 guard takeOwnershipIfStarting(frame) else {
                     continue
                 }
+                if mayBegin {
+                    // The touch-down this frame opens reaches the poster
+                    // now or at the next display tick; it announces itself
+                    // there.
+                    poster.announcesMayBeginAtNextTouchDown = true
+                    mayBegin = false
+                }
                 route(frame)
+            case .transformBegan(let leader, let commitDistanceMM):
+                guard
+                    takeTransformIfStarting(
+                        source, settings: settings, transport: scan.transport, leader: leader,
+                        commitDistanceMM: commitDistanceMM)
+                else {
+                    continue
+                }
             case .transform(let sample):
-                guard takeTransformIfStarting(source, settings: settings, transport: scan.transport) else {
+                guard transform != nil, source == activeSource else {
                     continue
                 }
                 if configuration.resampling.enabled, pacer.startIfNeeded() {
@@ -871,11 +890,12 @@ public final class TouchScrollPipeline {
 
     private var transform: TransformState?
 
-    /// Single-gesture arbitration for a transform sample: the source owns
+    /// Single-gesture arbitration for a committed transform: the source owns
     /// a transform once it has one open, and opens one when nothing else
     /// is in flight — a coast in flight is stopped, as a touch catches it.
     private func takeTransformIfStarting(
-        _ source: RawTouchSourceID, settings: GestureRecognizer.Settings, transport: RawTouchTransport
+        _ source: RawTouchSourceID, settings: GestureRecognizer.Settings, transport: RawTouchTransport,
+        leader: TransformStepper.Stream, commitDistanceMM: Double
     ) -> Bool {
         if transform != nil {
             return source == activeSource
@@ -891,7 +911,9 @@ public final class TouchScrollPipeline {
         // as a scroll does at touch-down.
         adoptLatency(for: source, transport: transport)
         var state = TransformState(
-            stepper: TransformStepper(zoom: settings.switches.zoom, rotate: settings.switches.rotate))
+            stepper: TransformStepper(
+                zoom: settings.switches.zoom, rotate: settings.switches.rotate, committedBy: leader,
+                commitDistanceMM: commitDistanceMM))
         state.resampler.latency = resampler.latency
         transform = state
         return true

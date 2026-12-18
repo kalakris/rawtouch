@@ -59,15 +59,22 @@ each phase becomes at most one gesture, decided once:
 - **Scroll** feeds the scroll engine a synthetic one-finger track: the
   fingers' mean position when the phase opened, moved by their mean
   movement, at their mean strength. Where scroll is a candidate the track
-  opens as the fingers land, so apps see the scroll's `mayBegin` then, as
-  from a trackpad; a phase that becomes a transform cancels it.
+  opens as the fingers land. Where the phase could still become a
+  transform (zoom or rotate on), that landing posts a scroll `mayBegin`,
+  as a trackpad does, and the phase then either begins scrolling or, if
+  it becomes a transform, ends the scroll as `cancelled`.
 - **A transform** posts zoom and rotate, counted from the moment it
-  committed, so its first step is as small as the movement that
-  followed. Each step goes to whichever changed more since the last, so
-  the two alternate as they do from an Apple trackpad; each begins the first time it is posted and both end
-  when the phase ends. Like scroll, a transform is paced by the display:
-  its samples are read back at each display refresh, interpolated, and
-  each refresh is one step.
+  committed. Each step goes to whichever changed more since the last, so
+  the two alternate as they do from an Apple trackpad. A stream begins
+  only once its own quantity since the commit has reached the commit
+  distance (the one that committed the phase already has); steps that
+  fall to it before then are dropped, so it starts small and a pinch
+  whose fingers shift as they lift posts no rotation. Both end when the
+  phase ends. Like scroll, a transform is paced by the display: its
+  samples are read back at each display refresh, the gesture's latency
+  behind it, interpolated or (past the newest sample) extrapolated a
+  little as scroll is, so each refresh of a moving transform is one
+  step; the total zoom and rotation are the samples' own.
 - **Posting.** Zoom, rotate, smart zoom and page swipes are gesture
   events (event type 29) posted at the session event tap next to the
   scroll events, in the shapes LinearMouse's GestureKit and WebKit's

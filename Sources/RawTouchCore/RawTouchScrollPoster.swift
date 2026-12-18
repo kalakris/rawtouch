@@ -252,6 +252,17 @@ public final class RawTouchScrollPoster {
         .init(.vertical, .pending, beganDecisionCap, 1, .infinity),  // otherwise vertical, once it has a whole point
     ]
 
+    /// Set by the pipeline for a touch-down that opens a phase which may
+    /// still become a transform (zoom or rotate on, two fingers): that
+    /// touch-down also posts a scroll-wheel event with phase `mayBegin`,
+    /// as a trackpad does when two fingers land, so the `cancelled` a
+    /// transform ends the scroll with — or the `began` that follows — is
+    /// paired with it. Zero deltas, so WebKit's integer-point rule (which
+    /// is about `began`) does not apply; trackpads send it with zero
+    /// deltas too. Cleared at that touch-down. Single-contact pads never
+    /// set it.
+    public var announcesMayBeginAtNextTouchDown = false
+
     /// The minor axis's motion held back from the began, delivered with the
     /// next changed event.
     private var carried = (x: 0.0, y: 0.0)
@@ -292,6 +303,12 @@ public final class RawTouchScrollPoster {
             beganPending = PendingBegan(touchDownAt: timestamp)
             carried = (0, 0)
             gestureSeriesPoster.openSeriesIfNeeded(flags: modifierFlags(), timestamp: currentTimestamp())
+            if announcesMayBeginAtNextTouchDown {
+                announcesMayBeginAtNextTouchDown = false
+                // The gesture companion's mayBegin is already out with the
+                // series; this is the scroll event itself.
+                postScrollEvent(scrollPhase: .mayBegin, deltaX: 0, deltaY: 0, companions: false)
+            }
             return
         case .touchChanged(let dx, let dy) where beganPending != nil:
             guard let release = beganPending?.add(deltaX: dx, deltaY: dy, at: timestamp) else {
@@ -354,7 +371,8 @@ public final class RawTouchScrollPoster {
         scrollPhase: CGScrollPhase?,
         momentumPhase: CGMomentumScrollPhase = .none,
         deltaX: Double,
-        deltaY: Double
+        deltaY: Double,
+        companions: Bool = true
     ) {
         guard
             let event = CGEvent(
@@ -396,13 +414,15 @@ public final class RawTouchScrollPoster {
         event.timestamp = timestamp
         event.isRawTouchSyntheticEvent = true
 
-        gestureSeriesPoster.postCompanionsIfNeeded(
-            scrollPhase: scrollPhase,
-            deltaX: deltaX,
-            deltaY: deltaY,
-            flags: flags,
-            timestamp: timestamp
-        )
+        if companions {
+            gestureSeriesPoster.postCompanionsIfNeeded(
+                scrollPhase: scrollPhase,
+                deltaX: deltaX,
+                deltaY: deltaY,
+                flags: flags,
+                timestamp: timestamp
+            )
+        }
         eventSink(event)
 
         // Guarded: os_log's arguments are evaluated before the level check,

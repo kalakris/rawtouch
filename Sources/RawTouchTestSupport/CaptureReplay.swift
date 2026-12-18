@@ -85,6 +85,9 @@ public enum CaptureReplay {
     /// Replays `scans` (from `loadScans`) through a pipeline with the
     /// shipped default configuration — acceleration on, the latency
     /// measured — and returns one line per thing it did.
+    /// `logsGestures` posts zoom, rotate, smart zoom and page swipes through
+    /// a real `RawTouchGesturePoster` into the same log; `exactTickGrid`
+    /// delivers every display tick (see the loop).
     public static func run(
         scans: [RawTouchScan],
         pacing: Pacing,
@@ -92,6 +95,8 @@ public enum CaptureReplay {
         capabilities: RawTouchCapabilities = CaptureReplay.capabilities,
         deviceKey: String? = nil,
         gesturePoster: RawTouchGesturePosting? = nil,
+        logsGestures: Bool = false,
+        exactTickGrid: Bool = false,
         feed: ((TouchScrollPipeline, RawTouchScan) -> Void)? = nil
     ) -> [String] {
         let clock = SimulatedTimerScheduler()
@@ -112,7 +117,12 @@ public enum CaptureReplay {
         let pipeline = TouchScrollPipeline(
             configuration: configuration,
             poster: poster,
-            gesturePoster: gesturePoster,
+            gesturePoster: gesturePoster
+                ?? (logsGestures
+                    ? RawTouchGesturePoster(
+                        eventSink: { record(describe($0)) }, modifierFlags: { [] }, now: { clock.now },
+                        windowOwnership: FakePointerWindowOwnership())
+                    : nil),
             scheduler: clock,
             displayTicker: ticker,
             now: { clock.now },
@@ -131,7 +141,17 @@ public enum CaptureReplay {
         while true {
             let nextFrame = index < scans.count ? scans[index].timestamp : nil
             let nextTimer = clock.nextDue
-            let nextTick: TimeInterval? = ticker.isTicking ? nextGridTime(after: max(clock.now, lastTick)) : nil
+            // The default schedule skips a tick that falls due at the same
+            // instant as a timer that fires first (the pacer's watchdog is
+            // armed on a tick, so it lands on the grid): an artifact of this
+            // loop that the goldens were recorded with and keep.
+            // `exactTickGrid` delivers every grid tick, as a display does.
+            let nextTick: TimeInterval? =
+                ticker.isTicking
+                ? (exactTickGrid
+                    ? nextGridTime(after: lastTick, notBefore: clock.now)
+                    : nextGridTime(after: max(clock.now, lastTick)))
+                : nil
             // Ties: the scan first, then a timer, then the vsync.
             let candidates: [(time: TimeInterval, kind: Int)] = [
                 nextFrame.map { ($0, 0) }, nextTimer.map { ($0, 1) }, nextTick.map { ($0, 2) },
@@ -152,6 +172,13 @@ public enum CaptureReplay {
             }
         }
         return log
+    }
+
+    /// The first display-grid time after `previous` and no earlier than
+    /// `now`.
+    private static func nextGridTime(after previous: TimeInterval, notBefore now: TimeInterval) -> TimeInterval {
+        let t = nextGridTime(after: previous)
+        return t >= now - 1e-9 ? t : nextGridTime(after: now - 1e-9)
     }
 
     /// The first display-grid time strictly after `time`.
@@ -191,6 +218,14 @@ public enum CaptureReplay {
             return head + " phase=\(integer(132)) bits=\(integer(135)) x=\(double(118)) y=\(double(119))"
         case 61, 62:
             return head + " series=\(integer(117))"
+        case 8:
+            return head + " phase=\(integer(132)) zoom=\(double(113))"
+        case 5:
+            return head + " phase=\(integer(132)) rotation=\(double(114))"
+        case 16:
+            return head + " phase=\(integer(132)) swipe=\(integer(115))"
+        case 22:
+            return head
         default:
             var fields: [String] = []
             for raw in UInt32(111)..<UInt32(170) where integer(raw) != 0 || double(raw) != 0 {

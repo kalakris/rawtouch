@@ -135,8 +135,15 @@ struct GestureRecognizer {
     }
 
     enum Output: Equatable {
+        /// The next scroll touch-down opens a phase that may still become a
+        /// transform: the poster announces it with a scroll `mayBegin`, as
+        /// a trackpad does when two fingers land.
+        case scrollMayBegin
         /// A frame for the scroll engine.
         case scroll(RawTouchFrame)
+        /// The phase committed to a transform, led by this stream at this
+        /// commit distance (`TransformStepper`).
+        case transformBegan(TransformStepper.Stream, commitDistanceMM: Double)
         /// The transform so far.
         case transform(RawTouchTransformSample)
         /// The transform phase ended.
@@ -255,6 +262,9 @@ struct GestureRecognizer {
         case nil:
             let candidates = Self.candidates(fingers: n, switches: settings.switches)
             if candidates.contains(.scroll), !scrollOpen {
+                if candidates.contains(.transform) {
+                    out.append(.scrollMayBegin)
+                }
                 let position = meanPosition(scan)
                 trackOrigin = (position.x - translate.x, position.y - translate.y)
                 scrollOpen = true
@@ -264,7 +274,9 @@ struct GestureRecognizer {
             if let best = quantities.indices.max(by: { quantities[$0] < quantities[$1] }),
                 quantities[best] >= Self.commitDistance(fingers: n, candidates: candidates)
             {
-                out += begin(candidates[best], scan, settings: settings)
+                out += begin(
+                    candidates[best], scan, settings: settings,
+                    commitDistanceMM: Self.commitDistance(fingers: n, candidates: candidates))
             }
         case .scroll:
             out.append(.scroll(emitTrack(scan)))
@@ -289,7 +301,9 @@ struct GestureRecognizer {
     }
 
     /// The phase commits to `candidate`.
-    private mutating func begin(_ candidate: Candidate, _ scan: RawTouchScan, settings: Settings) -> [Output] {
+    private mutating func begin(
+        _ candidate: Candidate, _ scan: RawTouchScan, settings: Settings, commitDistanceMM: Double
+    ) -> [Output] {
         gesture = candidate
         switch candidate {
         case .scroll:
@@ -298,8 +312,11 @@ struct GestureRecognizer {
             trackOrigin = (emittedTrack.x - translate.x, emittedTrack.y - translate.y)
             return []
         case .transform:
+            let leader: TransformStepper.Stream = abs(spreadMM) >= abs(twistMM) ? .zoom : .rotate
             transformBase = (spreadMM, twistMM, rotationDegrees)
-            return closeScroll(scan) + [.transform(sample(scan))]
+            return closeScroll(scan) + [
+                .transformBegan(leader, commitDistanceMM: commitDistanceMM), .transform(sample(scan)),
+            ]
         case .swipe:
             return closeScroll(scan) + [.swipe(direction(settings: settings), scan.timestamp)]
         }
